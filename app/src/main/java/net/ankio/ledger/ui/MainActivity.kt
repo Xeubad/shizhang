@@ -573,7 +573,12 @@ class MainActivity : Activity() {
     internal fun applyPrivacyWindowFlags() {
         runOnUiThread {
             if (isFinishing || isDestroyed) return@runOnUiThread
-            if (ledger.privacyLock.hideInRecents()) {
+            val hideRecents = ledger.privacyLock.hideInRecents()
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                setRecentsScreenshotEnabled(!hideRecents)
+            }
+            // 仅在锁定遮罩显示时启用 FLAG_SECURE，避免前台已解锁状态下拦截用户正常截屏。
+            if (lockOverlay != null) {
                 window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
             } else {
                 window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)

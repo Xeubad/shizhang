@@ -76,21 +76,33 @@ class AiTokenUsageStore(
         modelObj.put("requests", modelObj.optLong("requests", 0L) + 1L)
         modelsMap.put(cleanModel, modelObj)
 
+        val nowMs = clock()
+        val offPeak = PeakOffPeakPricing.multiplier(
+            model = cleanModel,
+            enabled = prefs.getBoolean("peak_offpeak_enabled", true),
+            at = java.time.Instant.ofEpochMilli(nowMs),
+        ) < 1.0
         val editor = prefs.edit()
             .putLong("total_requests", prefs.getLong("total_requests", 0L) + 1L)
             .putLong("total_prompt", prefs.getLong("total_prompt", 0L) + prompt)
             .putLong("total_completion", prefs.getLong("total_completion", 0L) + completion)
             .putLong("total_tokens", prefs.getLong("total_tokens", 0L) + total)
+            .putLong("total_offpeak_prompt", prefs.getLong("total_offpeak_prompt", 0L) + if (offPeak) prompt else 0L)
+            .putLong("total_offpeak_completion", prefs.getLong("total_offpeak_completion", 0L) + if (offPeak) completion else 0L)
             .putString("today_date", dayKey)
             .putLong("today_requests", (if (sameDay) prefs.getLong("today_requests", 0L) else 0L) + 1L)
             .putLong("today_prompt", (if (sameDay) prefs.getLong("today_prompt", 0L) else 0L) + prompt)
             .putLong("today_completion", (if (sameDay) prefs.getLong("today_completion", 0L) else 0L) + completion)
             .putLong("today_tokens", (if (sameDay) prefs.getLong("today_tokens", 0L) else 0L) + total)
+            .putLong("today_offpeak_prompt", (if (sameDay) prefs.getLong("today_offpeak_prompt", 0L) else 0L) + if (offPeak) prompt else 0L)
+            .putLong("today_offpeak_completion", (if (sameDay) prefs.getLong("today_offpeak_completion", 0L) else 0L) + if (offPeak) completion else 0L)
             .putString("month_key", monthKey)
             .putLong("month_requests", (if (sameMonth) prefs.getLong("month_requests", 0L) else 0L) + 1L)
             .putLong("month_prompt", (if (sameMonth) prefs.getLong("month_prompt", 0L) else 0L) + prompt)
             .putLong("month_completion", (if (sameMonth) prefs.getLong("month_completion", 0L) else 0L) + completion)
             .putLong("month_tokens", (if (sameMonth) prefs.getLong("month_tokens", 0L) else 0L) + total)
+            .putLong("month_offpeak_prompt", (if (sameMonth) prefs.getLong("month_offpeak_prompt", 0L) else 0L) + if (offPeak) prompt else 0L)
+            .putLong("month_offpeak_completion", (if (sameMonth) prefs.getLong("month_offpeak_completion", 0L) else 0L) + if (offPeak) completion else 0L)
             .putLong("${cleanFeature}_requests", prefs.getLong("${cleanFeature}_requests", 0L) + 1L)
             .putLong("${cleanFeature}_prompt", prefs.getLong("${cleanFeature}_prompt", 0L) + prompt)
             .putLong("${cleanFeature}_completion", prefs.getLong("${cleanFeature}_completion", 0L) + completion)
@@ -101,7 +113,7 @@ class AiTokenUsageStore(
             .putLong("last_completion", completion)
             .putLong("last_total", total)
             .putBoolean("last_estimated", sample.estimated)
-            .putLong("last_at", clock())
+            .putLong("last_at", nowMs)
             .putBoolean("has_estimated", prefs.getBoolean("has_estimated", false) || sample.estimated)
             .putString("daily_json", dailyMap.toString())
             .putString("models_json", modelsMap.toString())
@@ -109,23 +121,38 @@ class AiTokenUsageStore(
     }
 
     @Synchronized
-    fun savePricingAndCap(inputPricePer1M: Double, outputPricePer1M: Double, monthlyTokenCap: Long) {
+    fun savePricingAndCap(
+        inputPricePer1M: Double,
+        outputPricePer1M: Double,
+        monthlyTokenCap: Long,
+        peakOffPeakEnabled: Boolean? = null,
+    ) {
         require(inputPricePer1M.isFinite() && inputPricePer1M in 0.0..10_000.0) { "输入单价无效" }
         require(outputPricePer1M.isFinite() && outputPricePer1M in 0.0..10_000.0) { "输出单价无效" }
         require(monthlyTokenCap in 0L..1_000_000_000L) { "月度 Token 阈值无效" }
-        prefs.edit()
-            .putString("input_price_1m", inputPricePer1M.toString())
-            .putString("output_price_1m", outputPricePer1M.toString())
-            .putLong("monthly_cap", monthlyTokenCap)
-            .commit()
+        prefs.edit().apply {
+            putString("input_price_1m", inputPricePer1M.toString())
+            putString("output_price_1m", outputPricePer1M.toString())
+            putLong("monthly_cap", monthlyTokenCap)
+            if (peakOffPeakEnabled != null) putBoolean("peak_offpeak_enabled", peakOffPeakEnabled)
+        }.commit()
     }
 
     private fun readDouble(key: String): Double =
         prefs.getString(key, null)?.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
 
-    private fun estimateCostYuan(prompt: Long, completion: Long, inPrice: Double, outPrice: Double): Double {
+    private fun estimateCostYuan(
+        prompt: Long,
+        completion: Long,
+        offPeakPrompt: Long,
+        offPeakCompletion: Long,
+        inPrice: Double,
+        outPrice: Double,
+    ): Double {
         if (inPrice <= 0.0 && outPrice <= 0.0) return 0.0
-        val raw = (prompt / 1_000_000.0) * inPrice + (completion / 1_000_000.0) * outPrice
+        val effectivePrompt = (prompt - offPeakPrompt.coerceIn(0L, prompt) * 0.5).coerceAtLeast(0.0)
+        val effectiveCompletion = (completion - offPeakCompletion.coerceIn(0L, completion) * 0.5).coerceAtLeast(0.0)
+        val raw = (effectivePrompt / 1_000_000.0) * inPrice + (effectiveCompletion / 1_000_000.0) * outPrice
         return kotlin.math.round(raw * 10000.0) / 10000.0
     }
 
@@ -173,6 +200,14 @@ class AiTokenUsageStore(
                 put(JSONObject().put("model", name).put("total", total).put("requests", requests))
             }
         }
+        val totalOffPeakPrompt = prefs.getLong("total_offpeak_prompt", 0L)
+        val totalOffPeakCompletion = prefs.getLong("total_offpeak_completion", 0L)
+        val todayOffPeakPrompt = if (sameDay) prefs.getLong("today_offpeak_prompt", 0L) else 0L
+        val todayOffPeakCompletion = if (sameDay) prefs.getLong("today_offpeak_completion", 0L) else 0L
+        val monthOffPeakPrompt = if (sameMonth) prefs.getLong("month_offpeak_prompt", 0L) else 0L
+        val monthOffPeakCompletion = if (sameMonth) prefs.getLong("month_offpeak_completion", 0L) else 0L
+        val peakOffPeakEnabled = prefs.getBoolean("peak_offpeak_enabled", true)
+        val isPeakNow = PeakOffPeakPricing.isDeepSeekPeak(java.time.Instant.ofEpochMilli(clock()))
         return JSONObject()
             .put("total", JSONObject()
                 .put("requests", prefs.getLong("total_requests", 0L))
@@ -205,11 +240,13 @@ class AiTokenUsageStore(
             .put("pricing", JSONObject()
                 .put("inputPer1M", inPrice)
                 .put("outputPer1M", outPrice)
-                .put("configured", inPrice > 0.0 || outPrice > 0.0))
+                .put("configured", inPrice > 0.0 || outPrice > 0.0)
+                .put("peakOffPeakEnabled", peakOffPeakEnabled)
+                .put("isPeakNow", isPeakNow))
             .put("estimatedCost", JSONObject()
-                .put("todayYuan", estimateCostYuan(todayPrompt, todayCompletion, inPrice, outPrice))
-                .put("monthYuan", estimateCostYuan(monthPrompt, monthCompletion, inPrice, outPrice))
-                .put("totalYuan", estimateCostYuan(totalPrompt, totalCompletion, inPrice, outPrice)))
+                .put("todayYuan", estimateCostYuan(todayPrompt, todayCompletion, todayOffPeakPrompt, todayOffPeakCompletion, inPrice, outPrice))
+                .put("monthYuan", estimateCostYuan(monthPrompt, monthCompletion, monthOffPeakPrompt, monthOffPeakCompletion, inPrice, outPrice))
+                .put("totalYuan", estimateCostYuan(totalPrompt, totalCompletion, totalOffPeakPrompt, totalOffPeakCompletion, inPrice, outPrice)))
             .put("monthlyCap", monthlyCap)
             .put("capRatio", capRatio)
             .put("capAlert", monthlyCap > 0L && capRatio >= 0.8)

@@ -324,12 +324,12 @@ body.native-app .bottom-nav {
   align-items: center;
   padding: 5px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.56);
-  background: color-mix(in srgb, var(--surface, #ffffff) 54%, transparent);
-  backdrop-filter: blur(14px) saturate(170%);
-  -webkit-backdrop-filter: blur(14px) saturate(170%);
-  border: 1px solid color-mix(in srgb, #ffffff 62%, var(--line, #e2e8f0));
-  box-shadow: 0 10px 28px rgba(16, 24, 40, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.75);
+  background: rgba(255, 255, 255, 0.14);
+  background: color-mix(in srgb, var(--surface, #ffffff) 16%, transparent);
+  backdrop-filter: blur(8px) saturate(140%);
+  -webkit-backdrop-filter: blur(8px) saturate(140%);
+  border: 1px solid color-mix(in srgb, #ffffff 55%, transparent);
+  box-shadow: 0 8px 24px rgba(16, 24, 40, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.55);
 }
 .bottom-nav .nav-pill .nav-item {
   width: auto !important;
@@ -344,7 +344,7 @@ body.native-app .bottom-nav {
 }
 .bottom-nav .nav-pill .nav-item i {font-size: 18px}
 .bottom-nav .nav-pill .nav-item.active {
-  background: color-mix(in srgb, var(--selected, #d8f2ea) 72%, transparent);
+  background: color-mix(in srgb, var(--selected, #d8f2ea) 42%, transparent);
   color: var(--accent, #21a38a);
   font-weight: 700;
 }
@@ -361,12 +361,12 @@ body.native-app .bottom-nav {
   display: flex !important;
   align-items: center;
   justify-content: center;
-  background: rgba(255, 255, 255, 0.62);
-  background: color-mix(in srgb, var(--surface, #ffffff) 58%, transparent);
-  backdrop-filter: blur(14px) saturate(170%);
-  -webkit-backdrop-filter: blur(14px) saturate(170%);
-  border: 1px solid color-mix(in srgb, #ffffff 65%, var(--line, #e2e8f0));
-  box-shadow: 0 10px 28px rgba(16, 24, 40, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.8);
+  background: rgba(255, 255, 255, 0.16);
+  background: color-mix(in srgb, var(--surface, #ffffff) 18%, transparent);
+  backdrop-filter: blur(8px) saturate(140%);
+  -webkit-backdrop-filter: blur(8px) saturate(140%);
+  border: 1px solid color-mix(in srgb, #ffffff 55%, transparent);
+  box-shadow: 0 8px 24px rgba(16, 24, 40, 0.10), inset 0 1px 0 rgba(255, 255, 255, 0.6);
   color: var(--accent, #21a38a) !important;
 }
 .bottom-nav .nav-add-wrap .nav-add {

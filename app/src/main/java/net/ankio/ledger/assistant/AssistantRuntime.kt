@@ -195,14 +195,20 @@ class AssistantRuntime(
                 cards.values.toList().takeLast(MAX_CARDS).forEach(onCard)
                 return AssistantResult(status = "failed", error = "模型没有给出文字回答，请重试")
             }
-            if (AssistantNumbers.containsNumber(explanation)) {
-                val local = cards.values.toList().takeLast(MAX_CARDS)
-                local.forEach { onCard(it.put("localFallback", true)) }
-                return AssistantResult(status = "ok", explanation = AssistantNumbers.localAnswer(local))
-            }
             val selected = CARD_MARKER.matchEntire(marker)?.groupValues?.get(1)
                 ?.split(',')?.map(String::trim).orEmpty()
-            if ("none" !in selected) selected.distinct().mapNotNull(cards::get).take(MAX_CARDS).forEach(onCard)
+            val chosen = if ("none" !in selected) {
+                selected.distinct().mapNotNull(cards::get).take(MAX_CARDS)
+            } else {
+                emptyList()
+            }
+            // 有统计卡片时始终挂载本地核对卡片作为数字权威来源，同时保留「小拾」的自然对话回复，不再替换为冰冷兜底文案。
+            val toEmit = if (chosen.isNotEmpty()) chosen else cards.values.toList().takeLast(MAX_CARDS)
+            if (toEmit.isNotEmpty() && selected.isEmpty()) {
+                toEmit.forEach(onCard)
+            } else {
+                chosen.forEach(onCard)
+            }
             return AssistantResult(status = "ok", explanation = explanation)
         } catch (error: Exception) {
             if (error !is CancellationException || error is TimeoutCancellationException) {

@@ -166,8 +166,9 @@ class LedgerWebBridge(private val activity: MainActivity) {
                     summaryConsent = assistantOn,
                 )
             } else if (!enabled) {
+                // 仅同步停用聊天授权，保留用户在能力开关上的偏好选择。
                 app.assistant.settings.save(
-                    enabled = false,
+                    enabled = if (hasAssistantToggle) assistantOn else app.assistant.settings.config().enabled,
                     chatConsent = false,
                     model = model,
                     baseUrl = baseUrl,

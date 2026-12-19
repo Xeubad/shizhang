@@ -986,35 +986,19 @@ const AssistantScreen = (() => {
     if (busy || !question) return;
     const preview = chatPreview(question, choice);
     if (!preview) return notify('请检查助手设置和当前会话后重试');
-    const history = preview.history.map(([text, status]) => `${text}（${status}）`).join('\n');
-    showSheet('确认本次发送', `<div class="sheet-copy" style="white-space:pre-wrap;overflow-wrap:anywhere">服务地址：${escapeHtml(preview.baseUrl)}
-模型：${escapeHtml(preview.model)}
-本次问题原文：${escapeHtml(question)}
-回放的问题原文和状态：${escapeHtml(history || '无')}</div>
-      <p class="sheet-copy">问题和历史问句中的姓名、金额等会随原文发送。为完成本次查询，可能多次向该服务发送日期、收支方向、金额、笔数、比例、匿名分组、状态和查询提示。澄清选择仅用于本地筛选。</p>
-      <div class="sheet-actions"><button type="button" id="asst-decline">拒绝发送</button>
-        <button type="button" id="asst-confirm" class="primary">同意并发送</button></div>`);
-    el('asst-decline').onclick = () => closeSheet(false);
-    const confirm = el('asst-confirm');
-    confirm.onclick = () => {
-      if (!confirm.isConnected || !el('sheet').open || el('sheet').classList.contains('sheet-closing') ||
-          page !== 'assistant' || busy) return;
-      closeSheet(false);
-      const approval = JSON.stringify(preview);
-      if (JSON.stringify(chatPreview(question, choice)) !== approval) return notify('发送内容或服务已变化，请重新确认');
-      const result = JSON.parse(choice ? bridge.assistantChoose(approval, choice.field, choice.value)
-        : bridge.assistantAsk(approval, question));
-      if (result.ok === false) return notify(result.error || '发送失败');
-      const input = el('asst-question');
-      if (!choice && input.value.trim() === question) input.value = '';
-      busy = true;
-      session = readSession(currentId);
-      drawLog();
-      drawComposer();
-      scrollBottom();
-      pollDeadline = Date.now() + 90_000;
-      startPolling();
-    };
+    const approval = JSON.stringify(preview);
+    const result = JSON.parse(choice ? bridge.assistantChoose(approval, choice.field, choice.value)
+      : bridge.assistantAsk(approval, question));
+    if (result.ok === false) return notify(result.error || '发送失败');
+    const input = el('asst-question');
+    if (!choice && input.value.trim() === question) input.value = '';
+    busy = true;
+    session = readSession(currentId);
+    drawLog();
+    drawComposer();
+    scrollBottom();
+    pollDeadline = Date.now() + 90_000;
+    startPolling();
   }
 
   function stop() {

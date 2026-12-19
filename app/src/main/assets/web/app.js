@@ -331,10 +331,10 @@ function drawVisionAi(){
   $('vision-ai-retries').value=String(vision.retries??1);
   $('vision-ai-toggle').setAttribute('aria-checked',String(!!vision.enabled));
   const visionEnabled=vision.visionEnabled!==false;
-  const assistantEnabled=vision.assistantEnabled!==false&&!!vision.enabled;
+  const assistantEnabled=vision.assistantEnabled!==false;
   $('vision-ai-capability').setAttribute('aria-checked',String(visionEnabled));
   const assistantSwitch=$('vision-ai-assistant-capability');
-  if(assistantSwitch)assistantSwitch.setAttribute('aria-checked',String(vision.enabled?assistantEnabled:(vision.assistantEnabled!==false)));
+  if(assistantSwitch)assistantSwitch.setAttribute('aria-checked',String(assistantEnabled));
   $('vision-ai-consent').checked=!!vision.consent;
   $('vision-ai-base-url').value=vision.baseUrl||'';
   $('vision-ai-model').value=vision.model||'';

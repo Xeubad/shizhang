@@ -22,6 +22,7 @@ internal const val UPDATE_PACKAGE = "asia.xeu.shizhang"
 internal const val UPDATE_CHANNEL = "shizhang-stable"
 internal const val UPDATE_MANIFEST_LIMIT = 16 * 1024
 internal const val UPDATE_APK_LIMIT = 128L * 1024 * 1024
+internal val UPDATE_VERSION = Regex("[0-9]+\\.[0-9]+\\.[0-9]+(?:\\.[0-9]+)?(?:-[0-9A-Za-z.-]+)?")
 
 private val UPDATE_ASSET_PATH = Regex("/github-production-release-asset(?:-[0-9a-f]+)?/[0-9]+/[A-Za-z0-9._~-]+")
 
@@ -126,7 +127,7 @@ internal class UpdateManifestVerifier(private val channel: UpdateChannel, der: B
             require(values.getValue("schemaVersion") == "1")
             require(values.getValue("channel") == UPDATE_CHANNEL && values.getValue("packageName") == UPDATE_PACKAGE)
             val versionName = values.getValue("versionName")
-            require(VERSION.matches(versionName))
+            require(UPDATE_VERSION.matches(versionName)) { "invalid update versionName: $versionName" }
             val tag = values.getValue("tag")
             require(tag == "v$versionName")
             val url = values.getValue("assetUrl")
@@ -216,7 +217,6 @@ internal class UpdateManifestVerifier(private val channel: UpdateChannel, der: B
 
     private companion object {
         val POSITIVE = Regex("[1-9][0-9]{0,18}")
-        val VERSION = Regex("[0-9]+\\.[0-9]+\\.[0-9]+(?:\\.[0-9]+)?(?:-[0-9A-Za-z.-]+)?")
         val SHA256 = Regex("[0-9a-f]{64}")
         val UTC_SECONDS = Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
         val PAYLOAD_STRINGS = setOf("channel", "packageName", "versionName", "tag", "assetUrl", "assetPath",

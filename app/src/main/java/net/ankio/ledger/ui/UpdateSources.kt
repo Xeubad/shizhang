@@ -32,7 +32,7 @@ internal class UpdateRoutePolicy(private val channel: UpdateChannel) {
         is UpdateResource.Apk -> resource.url.also { url ->
             require(isUpdateAssetPath(resource.assetPath))
             val tag = channel.assetTag(url)
-            require(Regex("v[0-9]+\\.[0-9]+\\.[0-9]+(?:-[A-Za-z0-9.-]+)?").matches(tag))
+            require(tag.startsWith("v") && UPDATE_VERSION.matches(tag.removePrefix("v"))) { "invalid update tag: $tag" }
             channel.assetFilename(url, tag)
         }
     }

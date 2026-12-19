@@ -44,6 +44,16 @@ class UpdateSourcesTest {
         assertThrows(UpdateTrustFailure::class.java) { policy.redirect(UpdateSource.MIRROR_3W, asset, mirror, cdn) }
     }
 
+    @Test fun fourSegmentVersionTagIsAllowed() {
+        val policy = UpdateRoutePolicy(channel)
+        val fourSegAsset = UpdateResource.Apk("${channel.assetPrefix}v2.4.6.1/Shizhang.apk", asset.assetPath)
+        assertEquals(URI(fourSegAsset.url), policy.start(UpdateSource.GITHUB, fourSegAsset))
+        assertEquals(
+            URI("https://${UpdateSource.MIRROR_3W.host}/${fourSegAsset.url}"),
+            policy.start(UpdateSource.MIRROR_3W, fourSegAsset)
+        )
+    }
+
     @Test fun renamedRepositoryAllowsCanonicalManifestAndLegacySignedAssetRedirect() {
         val renamed = UpdateChannel("Xeubad/shizhang", setOf("Xeubad/huayoupu-ledger"))
         val policy = UpdateRoutePolicy(renamed)

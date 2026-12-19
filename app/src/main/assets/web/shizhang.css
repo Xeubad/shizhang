@@ -389,7 +389,8 @@ body.native-app .bottom-nav {
   line-height: 1 !important;
 }
 .bottom-nav .nav-add-wrap .nav-add-text {display: none !important}
-body.native-app .app {padding-bottom: 104px !important}
+body.native-app .app:not(.screen-assistant) {padding-bottom: 104px !important}
+body.native-app .screen-assistant.mobile-active {padding-bottom: max(12px, env(safe-area-inset-bottom)) !important}
 html:not([data-ui-theme="native"]) :is(#ledger .summary, #import .confirm-card, #settings .shake .steps, .reference-record .record-select-surface,
 body .filter, body .segmented, #stats #stats-type, .stats-trend-types, .report-shortcuts,
 body .category-children, body .category-choice, .category-grid .category-choice,

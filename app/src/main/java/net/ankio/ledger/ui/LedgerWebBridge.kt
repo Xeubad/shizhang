@@ -1895,6 +1895,7 @@ class LedgerWebBridge(private val activity: MainActivity) {
             inputPricePer1M = input.optDouble("inputPer1M", 0.0),
             outputPricePer1M = input.optDouble("outputPer1M", 0.0),
             monthlyTokenCap = input.optLong("monthlyCap", 0L),
+            peakOffPeakEnabled = if (input.has("peakOffPeakEnabled")) input.optBoolean("peakOffPeakEnabled", true) else null,
         )
         app.changed()
         JSONObject().put("ok", true).put("tokenUsage", app.tokenUsage.snapshot()).toString()

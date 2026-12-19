@@ -767,6 +767,7 @@ const LedgerFeatures = (() => {
             <label>输入单价(元/百万)<input id="ai-price-in" type="number" step="0.01" min="0" value="${pricing.inputPer1M || ''}" placeholder="如 2.0"/></label>
             <label>输出单价(元/百万)<input id="ai-price-out" type="number" step="0.01" min="0" value="${pricing.outputPer1M || ''}" placeholder="如 8.0"/></label>
             <label class="is-full">月度 Token 提醒阈值（0 表示不限）<input id="ai-monthly-cap" type="number" min="0" step="10000" value="${cap || ''}" placeholder="例如 500000"/></label>
+            <label class="lf-check-row is-full"><input id="ai-peak-offpeak" type="checkbox" ${pricing.peakOffPeakEnabled !== false ? 'checked' : ''}/> 启用 DeepSeek 峰谷计价（非高峰 5 折 · 当前：${pricing.isPeakNow ? '高峰基准价' : '低谷 5 折'}）</label>
             <button type="button" class="ai-pricing-save" id="ai-pricing-save">保存单价与提醒阈值</button>
             <button type="button" class="ai-pricing-save" id="ai-pricing-sync-modelsdev" ${syncing ? 'disabled' : ''} style="background:var(--soft);color:var(--accent);border:1px solid var(--line)">${syncing ? '正在从 models.dev 同步…' : '从 models.dev 同步当前模型单价'}</button>
             <p class="ai-inline-status is-full" id="ai-pricing-sync-status" role="status"${syncMsg ? '' : ' hidden'}>${esc(syncMsg)}</p>
@@ -803,6 +804,7 @@ const LedgerFeatures = (() => {
           inputPer1M: Number(el('ai-price-in').value || 0),
           outputPer1M: Number(el('ai-price-out').value || 0),
           monthlyCap: Math.max(0, Math.round(Number(el('ai-monthly-cap').value || 0))),
+          peakOffPeakEnabled: el('ai-peak-offpeak') ? el('ai-peak-offpeak').checked : true,
         })));
         if (!res.ok) return toast(res.error || '保存失败');
         viewKey = '';

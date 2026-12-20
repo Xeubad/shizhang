@@ -490,15 +490,23 @@ class AssistantQueryService(
         }
         // 改名后的显示名同样可作为查询词，匹配回原路径。
         store.categoryRenames().forEach { known += it.name }
+        val compact = { s: String -> s.replace(Regex("[/\\s·\\-_]+"), "").lowercase() }
+        val target = compact(name)
         val matched = known.firstOrNull { it == name }
             ?: known.filter { it.substringAfterLast('/') == name }.singleOrNull()
-            // 未命中时把内置一级分类回给模型，它才能换成真实存在的条件重试；
-            // 只列固定内置名，不带自定义分类或账本记录。
-            ?: throw IllegalArgumentException(
-                "没有找到分类「$name」；可用一级分类：" +
-                    directions.flatMap { CategoryCatalog.topLevelNames(net.ankio.ledger.core.Direction.valueOf(it)) }
-                        .distinct().joinToString("、"),
-            )
+            ?: known.filter { compact(it) == target }.singleOrNull()
+            ?: known.filter { compact(it.substringAfterLast('/')) == target }.singleOrNull()
+            ?: run {
+                val hints = known.filter {
+                    val c = compact(it)
+                    target.isNotEmpty() && (c.contains(target) || target.contains(c))
+                }.sorted().take(8)
+                val builtins = directions
+                    .flatMap { CategoryCatalog.topLevelNames(net.ankio.ledger.core.Direction.valueOf(it)) }
+                    .distinct().joinToString("、")
+                val extra = if (hints.isNotEmpty()) "；相近分类：${hints.joinToString("、")}" else ""
+                throw IllegalArgumentException("没有找到分类「$name」$extra；可用一级分类：$builtins")
+            }
         return matched
     }
 

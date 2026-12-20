@@ -133,7 +133,10 @@ class AssistantRuntime(
             onChoice = onChoice,
             onResult = { name, result ->
                 val status = result.getString("status")
-                if (status != "ok") failures += status to result.optString("message")
+                if (status != "ok") {
+                    val pair = status to result.optString("message")
+                    if (failures.lastOrNull() != pair) failures += pair
+                }
                 else if (name == "ledger_list") localAnswer = listAnswer(result.getJSONObject("card"))
             },
         ).map { tool ->
@@ -280,15 +283,49 @@ class AssistantRuntime(
         return contentVerb && !asksAmount
     }
 
-    /** 可回放上下文只保留用户问句与受控状态，裁剪到最近 6 个完整轮次。 */
+    /**
+     * 自动压缩上下文：
+     * - 最近 RECENT_FULL_TURNS 轮保留完整问句与状态；
+     * - 更早的轮次（最多 MAX_HISTORY_TURNS 轮）折叠为紧凑摘要；
+     * - 超出 MAX_REPLAY_CHARS 字符预算时从最早条目开始裁剪。
+     */
     private fun replay(history: List<Pair<String, String>>, question: String): String {
         if (history.isEmpty()) return question
-        val recent = history.takeLast(MAX_HISTORY_TURNS)
-        return buildString {
-            appendLine("最近对话（仅含用户问句与结果状态，供理解追问）：")
-            for ((q, status) in recent) appendLine("- 用户：$q（结果：$status）")
-            appendLine()
+        val bounded = history.takeLast(MAX_HISTORY_TURNS)
+        val splitIndex = (bounded.size - RECENT_FULL_TURNS).coerceAtLeast(0)
+        val older = bounded.subList(0, splitIndex)
+        val recent = bounded.subList(splitIndex, bounded.size)
+
+        val olderLines = older.map { (q, status) ->
+            val compactQ = q.replace(Regex("\\s+"), " ").trim().let {
+                if (it.length > 48) it.take(48) + "…" else it
+            }
+            "• $compactQ → $status"
+        }.toMutableList()
+
+        fun render(): String = buildString {
+            if (olderLines.isNotEmpty()) {
+                appendLine("更早对话摘要（已自动压缩）：")
+                for (line in olderLines) appendLine(line)
+                appendLine()
+            }
+            if (recent.isNotEmpty()) {
+                appendLine("最近对话（供理解追问）：")
+                for ((q, status) in recent) appendLine("- 用户：$q（结果：$status）")
+                appendLine()
+            }
             append("本轮问题：$question")
+        }
+
+        var result = render()
+        while (result.length > MAX_REPLAY_CHARS && olderLines.isNotEmpty()) {
+            olderLines.removeAt(0)
+            result = render()
+        }
+        return if (result.length > MAX_REPLAY_CHARS) {
+            result.takeLast(MAX_REPLAY_CHARS)
+        } else {
+            result
         }
     }
 
@@ -298,11 +335,13 @@ class AssistantRuntime(
         const val USER_ID = "local"
         // 本地结果不回传，轮次上限只用于防止模型重复查询。
         const val TIMEOUT_MS = 90_000L
-        const val MAX_LLM_CALLS = 16
-        const val MAX_TOOL_CALLS = 12
+        const val MAX_LLM_CALLS = 20
+        const val MAX_TOOL_CALLS = 20
         const val MAX_CARDS = 2
+        const val RECENT_FULL_TURNS = 6
+        const val MAX_REPLAY_CHARS = 6_000
         val CARD_MARKER = Regex("\\[\\[cards:([^\\]\\r\\n]*)]]")
     }
 }
 
-internal const val MAX_HISTORY_TURNS = 6
+internal const val MAX_HISTORY_TURNS = 16

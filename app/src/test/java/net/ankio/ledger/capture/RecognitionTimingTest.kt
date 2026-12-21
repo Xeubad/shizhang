@@ -26,6 +26,21 @@ class RecognitionTimingTest {
         assertEquals(293L, sample.endToEndMs)
     }
 
+    @Test fun nativeAcceptanceIsFinalEvenIfAnOverlayAppearsLater() {
+        var now = 140L
+        val timing = RecognitionTiming(100, 110) { now }
+        timing.enter(Stage.FEEDBACK)
+        now = 170
+        timing.enter(Stage.NATIVE_ACCEPTED)
+        now += 2_000
+        timing.visible()
+        timing.stop()
+        val sample = timing.snapshot()
+        assertEquals(Stage.NATIVE_ACCEPTED, sample.state)
+        assertNull(sample.endToEndMs)
+        assertEquals(70L, sample.durationsMs.values.sum())
+    }
+
     @Test fun internalWakeupAndCancelledWorkCannotFabricateEndToEndTime() {
         val wake = RecognitionTiming(null, 10) { 15 }
         wake.enter(Stage.FEEDBACK)
@@ -38,6 +53,42 @@ class RecognitionTimingTest {
         cancelled.visible()
         assertNull(cancelled.snapshot().endToEndMs)
         assertFalse(cancelled.snapshot().durationsMs.containsKey(Stage.INFERENCE))
+    }
+
+    @Test fun aCheckCannotBorrowTheTriggerFromAnotherAppOrWindow() {
+        val event = RecognitionTiming.Trigger(120, "wechat", 4)
+        assertEquals(120L, event.startFor("wechat", 4, attempt = 3))
+        assertNull(event.startFor("alipay", 4, attempt = 0))
+        assertNull(event.startFor("wechat", 7, attempt = 1))
+        val global = RecognitionTiming.Trigger(125, null, -1)
+        assertEquals(125L, global.startFor("alipay", 8, attempt = 0))
+        assertNull(global.startFor("alipay", 8, attempt = 1))
+    }
+
+    @Test fun writesOnlyOneTerminalSnapshotWithSeparateNativeAndVisibleTotals() {
+        for (terminal in listOf(Stage.VISIBLE, Stage.NATIVE_ACCEPTED, Stage.STOPPED)) {
+            var now = 110L
+            val timing = RecognitionTiming(100, 104) { now }
+            val samples = mutableListOf<RecognitionTiming.Sample>()
+            timing.onFinished { samples += it }
+            timing.enter(Stage.FEEDBACK)
+            assertTrue(samples.isEmpty())
+            now = 129
+            timing.enter(terminal)
+            timing.stop()
+            timing.visible()
+            val row = samples.single().toJson()
+            assertEquals(terminal.name, row.getString("state"))
+            assertEquals(19L, row.getJSONObject("durationsMs").getLong("FEEDBACK"))
+            if (terminal == Stage.VISIBLE) assertEquals(29L, row.getLong("endToEndMs"))
+            else assertTrue(row.has("endToEndMs") && row.isNull("endToEndMs"))
+            if (terminal == Stage.NATIVE_ACCEPTED) assertEquals(29L, row.getLong("nativeAcceptedMs"))
+            else assertTrue(row.isNull("nativeAcceptedMs"))
+        }
+        val wake = RecognitionTiming(null, 10) { 15 }
+        wake.enter(Stage.FEEDBACK)
+        wake.enter(Stage.NATIVE_ACCEPTED)
+        assertTrue(wake.snapshot().toJson().isNull("nativeAcceptedMs"))
     }
 
     @Test fun timingsFollowTheJobAcrossDispatchers() = runBlocking {

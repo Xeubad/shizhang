@@ -242,6 +242,12 @@ const StatisticsDisplay=(()=>{
    button.classList.toggle('active',selected);
    button.setAttribute('aria-pressed',String(selected));
   });
+  const life=$('stats-lifestyle');
+  life.hidden=active!=='overview'||!!pendingRead||!current?.summary;
+  if(!life.hidden&&!current.portraitReady){
+   Lifestyle.render(life,current.summary,current.comparison,current.scope);
+   current.portraitReady=true;
+  }
   $('stats-type').hidden=(!ready&&!pendingRead)||active==='trend';
   document.querySelectorAll('[data-stats-panel]').forEach(panel=>{
    const tab=panel.dataset.statsPanel;
@@ -352,10 +358,10 @@ const StatisticsDisplay=(()=>{
   window.addEventListener('pageshow',()=>{pageHidden=false;refresh(false)});
   $('stats-display-settings').onclick=()=>settings();
  }
- function show(summary,range,direction,scope){
+ function show(summary,range,direction,scope,comparison){
   if(!current||!['from','through','monthly'].every(key=>current.range[key]===range[key])||
    current.scope.reimbursement!==scope.reimbursement||current.scope.period!==scope.period)summaryMode='recent';
-  current={summary,range,direction,scope};
+  current={summary,range,direction,scope,comparison,portraitReady:false};
   render();redrawTrend();
  }
  function needsRefresh(){
@@ -557,7 +563,7 @@ function applyStatistics(scope,{summary,comparison}){
   if(!failure)status.append(document.createTextNode(`${empty?'。':''}上期对比读取失败 `));
   status.append(retry);
  }
- StatisticsDisplay.show(summary,range,direction,scope);
+ StatisticsDisplay.show(summary,range,direction,scope,comparison);
  if(!summary||empty){refreshStatisticsDrill();return}
  for(const metric of ['expense','income','balance']) $(`stats-${metric}`).textContent=statisticsMoney(statisticsMetric(totals,metric));
  $('analysis-label').textContent=balance?'本期结余':`${name}总计`;
@@ -906,7 +912,7 @@ function openStatisticsBucket(scope,bucket,metric){
 function openStatisticsDrill(scope,range,direction,type,key,title,values,refreshValues,refreshRange=scope?.range??range){
  if(scope&&(scope.revision!==statisticsRevision()||!statisticsScopeMatches(scope)))return;
  const drill=type?{type,key}:null;
- const category=type?.startsWith('category')?key:null;
+ const category=type==='categoryTree'||type==='categoryExact'?key:null;
  showStatisticsDetails(title,range,direction,category,values.count,values.amount,null,null,{
   directOnly:type==='categoryExact',scope,drill,refreshValues,refreshRange
  });
@@ -986,6 +992,10 @@ function showStatisticsDetails(title,range,direction,category,count,amount,loadP
     const accountNames=statisticsPreviewAccounts();
     group.rows=statsRecords(range,reimbursement).filter(row=>{
      if(row.direction!==group.direction)return false;
+     if(drill?.type==='categorySmall'){
+      const [path,threshold]=JSON.parse(drill.key),net=statisticalAmount(row);
+      return row.category===path&&net>0&&net<=threshold;
+     }
      if(category!==null)return row.category===category||(!directOnly&&categoryGroupingPath(directory,row.category)===category);
      return !drill||statisticsPreviewDimension(row,drill.type,accountNames)?.[0]===drill.key;
     }).sort(statisticsRecordOrder);

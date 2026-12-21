@@ -1,0 +1,77 @@
+/* 商户场景：沿用默认分类行、账单开关与底部面板的主题。 */
+.mp-scenes {
+  min-width: 0;
+  padding: 0 0 10px;
+  border-block: 1px solid var(--line);
+  color: var(--ink);
+}
+.mp-scene-head, .mp-scene-row {
+  display: flex;
+  align-items: center;
+  font-size: 13px;
+}
+.mp-scene-head {justify-content: space-between}
+.mp-scene-row + .mp-scene-row {border-top: 1px solid var(--line)}
+.mp-scene-row > div {min-width: 0; flex: 1; padding: 7px 4px 7px 0; overflow-wrap: anywhere}
+.mp-scene-row strong {font-weight: 600}
+.mp-scene-row span {display: block; font-size: 12px; line-height: 1.5; color: var(--muted)}
+.mp-scenes button {
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0 6px;
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 600;
+}
+.mp-scenes [data-scene="delete"] {color: var(--danger)}
+.mp-scenes button:active, #import #record-remember-scene:active {background: var(--selected); border-radius: 10px}
+#import #record-remember-scene {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  min-height: 48px;
+  padding: 3px 0;
+  background: transparent;
+  color: var(--ink);
+  border: none;
+  text-align: left;
+  font-size: 14px;
+}
+#record-remember-scene small {display: block; color: var(--muted); font-size: 12px; line-height: 1.5}
+#sheet-content .scene-editor {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.scene-target {display: flex; justify-content: space-between; align-items: center; font-size: 16px}
+.scene-target strong {min-width: 0}
+.scene-target span {flex: none; margin-left: 8px; color: var(--muted); font-size: 13px}
+.scene-editor label {display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px}
+#scene-keywords, #scene-path {
+  width: 100%;
+  min-height: 44px;
+  box-sizing: border-box;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  font: inherit;
+  background: var(--soft);
+  color: var(--ink);
+  resize: vertical;
+}
+#scene-keywords:focus, #scene-path:focus {outline: 2px solid var(--accent)}
+.scene-editor small {font-size: 12.5px; color: var(--muted)}
+.scene-editor p, .scene-editor .sheet-actions {margin: 0}
+.scene-editor p:empty {display: none}
+#scene-error {color: var(--danger)}
+#scene-preview, .scene-fixed {color: var(--accent); font-weight: 600}
+#scene-confirm, #scene-cancel {min-height: 44px; height: auto; padding: 10px 6px; font-size: 14px}
+#scene-cancel {color: var(--ink); background: var(--soft)}
+#scene-confirm.danger {color: var(--danger); background: var(--surface); border: 1px solid currentColor}

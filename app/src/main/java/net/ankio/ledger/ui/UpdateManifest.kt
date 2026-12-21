@@ -20,6 +20,7 @@ import java.util.Base64
 
 internal const val UPDATE_PACKAGE = "asia.xeu.shizhang"
 internal const val UPDATE_CHANNEL = "shizhang-stable"
+internal const val PREVIEW_CHANNEL = "shizhang-preview"
 internal const val UPDATE_MANIFEST_LIMIT = 16 * 1024
 internal const val UPDATE_APK_LIMIT = 128L * 1024 * 1024
 internal val UPDATE_VERSION = Regex("[0-9]+\\.[0-9]+\\.[0-9]+(?:\\.[0-9]+)?(?:-[0-9A-Za-z.-]+)?")
@@ -29,16 +30,16 @@ private val UPDATE_ASSET_PATH = Regex("/github-production-release-asset(?:-[0-9a
 internal fun isUpdateAssetPath(path: String): Boolean =
     UPDATE_ASSET_PATH.matches(path) && path.substringAfterLast('/') !in setOf(".", "..")
 
-internal class UpdateChannel(val repository: String, val aliases: Set<String> = emptySet()) {
+internal class UpdateChannel(val repository: String, val aliases: Set<String> = emptySet(), val name: String = UPDATE_CHANNEL) {
     init {
         val slug = Regex("[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
         require(slug.matches(repository))
         require(aliases.all(slug::matches))
     }
-    val manifestUrl = "https://github.com/$repository/raw/$UPDATE_CHANNEL/update.json"
-    val manifestRefUrl = "https://github.com/$repository/raw/refs/heads/$UPDATE_CHANNEL/update.json"
-    val rawManifestPath = "/$repository/$UPDATE_CHANNEL/update.json"
-    val rawManifestRefPath = "/$repository/refs/heads/$UPDATE_CHANNEL/update.json"
+    val manifestUrl = "https://github.com/$repository/raw/$name/update.json"
+    val manifestRefUrl = "https://github.com/$repository/raw/refs/heads/$name/update.json"
+    val rawManifestPath = "/$repository/$name/update.json"
+    val rawManifestRefPath = "/$repository/refs/heads/$name/update.json"
     val assetPrefix = "https://github.com/$repository/releases/download/"
     private val assetPrefixes = (listOf(repository) + aliases).distinct().map { "https://github.com/$it/releases/download/" }
 
@@ -66,7 +67,7 @@ internal class UpdateChannel(val repository: String, val aliases: Set<String> = 
 internal data class UpdateManifest(
     val sequence: Long, val versionCode: Long, val versionName: String, val tag: String,
     val assetUrl: String, val assetPath: String, val filename: String, val sizeBytes: Long, val sha256: String,
-    val expiresAt: Instant, val releaseNotes: String
+    val expiresAt: Instant, val releaseNotes: String, val channelName: String = UPDATE_CHANNEL
 )
 
 internal data class UpdateCheckpoint(val sequence: Long, val payloadSha256: String, val versionCode: Long)
@@ -125,7 +126,7 @@ internal class UpdateManifestVerifier(private val channel: UpdateChannel, der: B
             require(verifier.verify(signature)) { "invalid update signature" }
             val values = fields(payload, PAYLOAD_STRINGS, PAYLOAD_NUMBERS)
             require(values.getValue("schemaVersion") == "1")
-            require(values.getValue("channel") == UPDATE_CHANNEL && values.getValue("packageName") == UPDATE_PACKAGE)
+            require(values.getValue("channel") == channel.name && values.getValue("packageName") == UPDATE_PACKAGE)
             val versionName = values.getValue("versionName")
             require(UPDATE_VERSION.matches(versionName)) { "invalid update versionName: $versionName" }
             val tag = values.getValue("tag")
@@ -144,7 +145,7 @@ internal class UpdateManifestVerifier(private val channel: UpdateChannel, der: B
             val manifest = UpdateManifest(
                 positive(values, "sequence"), positive(values, "versionCode"), versionName, tag,
                 url, assetPath, channel.assetFilename(url, tag), positive(values, "sizeBytes").also { require(it <= UPDATE_APK_LIMIT) },
-                sha256, expiresAt, notes
+                sha256, expiresAt, notes, channel.name
             )
             VerifiedUpdate(manifest, sha256Hex(MessageDigest.getInstance("SHA-256").digest(payload)), originalEnvelope)
         } catch (failure: Exception) {

@@ -20,8 +20,8 @@ data class ChoiceIntent(
         require(recordUid == uid && expectedRev == revision) { "账单已变更，请重新打开" }
     }
 
-    internal fun cardRequest(id: Long) = SaveRequest(opId, recordUid, expectedRev,
-        payloadHash("result", id, recordUid, expectedRev, key.direction, key.path, origin, confirmed))
+    internal fun cardRequest(id: Long, categoryOnce: Boolean = false) = SaveRequest(opId, recordUid, expectedRev,
+        payloadHash(if (categoryOnce) "result-once" else "result", id, recordUid, expectedRev, key.direction, key.path, origin, confirmed))
 
     // 新建重试时原生会重新分配 uid 和接收时间，指纹只取提交字段。
     internal fun editRequest(record: LedgerRecord, account: String?, specified: Boolean): SaveRequest {

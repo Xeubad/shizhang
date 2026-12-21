@@ -24,7 +24,7 @@ internal class PaymentPageMonitor(private val service:ScreenCaptureService,priva
     private val visits=PaymentVisits(service)
     private val rejectedEvents=java.util.concurrent.ConcurrentHashMap<String,Long>()
     private var check:Job?=null
-    private val checks=Channel<Long?>(Channel.CONFLATED)
+    private val checks=Channel<RecognitionTiming.Trigger?>(Channel.CONFLATED)
     @Volatile private var checking=false
     @Volatile private var checkRequests=0L
     @Volatile private var checkPasses=0L
@@ -48,8 +48,7 @@ internal class PaymentPageMonitor(private val service:ScreenCaptureService,priva
         service.getSystemService(PowerManager::class.java).isInteractive &&
         !service.getSystemService(KeyguardManager::class.java).isKeyguardLocked
 
-    fun event(event:AccessibilityEvent) {
-        val receivedAt=SystemClock.elapsedRealtime()
+    fun event(event:AccessibilityEvent,receivedAt:Long) {
         receivedEvents++
         lastEventPackage=event.packageName?.toString().orEmpty()
         if(lastEventPackage in ScreenCaptureService.PACKAGES || event.eventType==AccessibilityEvent.TYPE_WINDOWS_CHANGED && event.packageName==null)
@@ -66,7 +65,7 @@ internal class PaymentPageMonitor(private val service:ScreenCaptureService,priva
             // requires cached eligible-activity evidence and verifies its actual owner.
             if(event.packageName==null) {
                 lastEventAt=SystemClock.elapsedRealtime()
-                schedule(receivedAt)
+                schedule(RecognitionTiming.Trigger(receivedAt,null,event.windowId))
                 return
             }
         }
@@ -94,11 +93,11 @@ internal class PaymentPageMonitor(private val service:ScreenCaptureService,priva
         }
         selectedEvents++
         lastEventAt=SystemClock.elapsedRealtime()
-        schedule(receivedAt)
+        schedule(RecognitionTiming.Trigger(receivedAt,pkg,event.windowId))
     }
-    @Synchronized fun schedule(eventAt:Long?=null) {
+    @Synchronized fun schedule(trigger:RecognitionTiming.Trigger?=null) {
         if(!ready())return
-        checkRequests++;checks.trySend(eventAt)
+        checkRequests++;checks.trySend(trigger)
         if(check?.isActive==true)return
         // A new window can arrive during the final query of an earlier pass.
         // Keep one pending wakeup instead of dropping all events while busy.
@@ -111,18 +110,21 @@ internal class PaymentPageMonitor(private val service:ScreenCaptureService,priva
         }
         check!!.start()
     }
-    private suspend fun inspectCurrentPage(eventAt:Long?) {
+    private suspend fun inspectCurrentPage(trigger:RecognitionTiming.Trigger?) {
         // Each event-driven pass is bounded. A quiet page does not cause polling.
         val firstCheckAt=SystemClock.elapsedRealtime()
-        repeat(8) {
+        repeat(8) { attempt ->
             if(!ready())return
             val match=readMatch()
             if(match!=null && service.automaticCaptureAvailable()) {
                 val key="${match.windowId}|${match.activity}"
                 if((rejectedEvents[key]?:-1L)<lastEventAt && claims.observe(match) && claims.claim(match)) {
                     service.ledger.executionLog.event("payment_auto","detection","matched",diagnostics())
-                    val timing=if(match.packageName==PaymentApps.ALIPAY)
-                        RecognitionTiming(eventAt,firstCheckAt,SystemClock::elapsedRealtime) else null
+                    val timing=when(match.packageName) {
+                        PaymentApps.ALIPAY, PaymentApps.WECHAT -> RecognitionTiming(
+                            trigger?.startFor(match.packageName,match.windowId,attempt),firstCheckAt,SystemClock::elapsedRealtime)
+                        else -> null
+                    }
                     capture(match,timing);return
                 }
             }

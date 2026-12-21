@@ -248,6 +248,7 @@ jobs:
           import os, pathlib
           tag = os.environ['RELEASE_TAG']
           version = tag[1:]
+          channel = 'shizhang-preview' if '-preview.' in tag else 'shizhang-stable'
           repo = os.environ['GITHUB_REPOSITORY']
           notes_path = pathlib.Path('.github/FORK_RELEASE_NOTES.md')
           lines = notes_path.read_text(encoding='utf-8').splitlines()
@@ -258,7 +259,7 @@ jobs:
               while idx < len(lines) and not lines[idx].startswith('## '):
                   section_lines.append(lines[idx])
                   idx += 1
-          section = '\n'.join(section_lines).strip() or f'- 拾账 {tag} 正式发布。'
+          section = '\n'.join(section_lines).strip() or f'- 拾账 {tag} 发布。'
           body = "\n".join([
               f"# 拾账 {tag}",
               "",
@@ -274,7 +275,7 @@ jobs:
               "",
               "## 应用内更新清单",
               "",
-              f"- 更新通道：`shizhang-stable`（[update.json](https://github.com/{repo}/raw/shizhang-stable/update.json)）",
+              f"- 更新通道：`{channel}`（[update.json](https://github.com/{repo}/raw/{channel}/update.json)）",
               "- 校验规则：客户端会校验清单 ECDSA P-256 签名，以及 APK 大小、SHA-256、版本码与安装证书。",
               "",
           ])
@@ -283,6 +284,8 @@ jobs:
           cp release/build-info.json release/shizhang-build-info.json
           apk=(release/*.apk)
           sha=(release/*.apk.sha256)
+          preview_flag=()
+          if [[ "$RELEASE_TAG" == *-preview.* ]]; then preview_flag=(--prerelease); fi
           latest_flag="--latest"
           if [[ "${{ github.event.inputs.mark_latest || 'true' }}" != "true" || "$RELEASE_TAG" == *-* ]]; then
             latest_flag="--latest=false"
@@ -291,18 +294,18 @@ jobs:
             gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
               --title "拾账 $RELEASE_TAG" \
               --notes-file "$RUNNER_TEMP/release-notes.md" \
-              "$latest_flag"
+              "$latest_flag" "${preview_flag[@]}"
             gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --clobber \
               "${apk[0]}" "${sha[0]}" release/shizhang-build-info.json
           else
             gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
               --title "拾账 $RELEASE_TAG" \
               --notes-file "$RUNNER_TEMP/release-notes.md" \
-              "$latest_flag" \
+              "$latest_flag" "${preview_flag[@]}" \
               "${apk[0]}" "${sha[0]}" release/shizhang-build-info.json
           fi
 
-      - name: Update shizhang-stable manifest (if manifest signing secrets are configured)
+      - name: Update selected channel manifest (if manifest signing secrets are configured)
         env:
           SHIZHANG_UPDATE_KEY_PEM: ${{ secrets.SHIZHANG_UPDATE_KEY_PEM }}
           SHIZHANG_UPDATE_KEY_PASSWORD: ${{ secrets.SHIZHANG_UPDATE_KEY_PASSWORD }}
@@ -310,10 +313,18 @@ jobs:
           set -euo pipefail
           if [[ -z "$SHIZHANG_UPDATE_KEY_PEM" || -z "$SHIZHANG_UPDATE_KEY_PASSWORD" ]]; then
             echo '::notice::SHIZHANG_UPDATE_KEY_PEM or SHIZHANG_UPDATE_KEY_PASSWORD is not configured; skipped updating shizhang-stable/update.json.'
+            if [[ "$RELEASE_TAG" == *-preview.* ]]; then exit 1; fi
             exit 0
           fi
-          git fetch origin shizhang-stable
-          git show origin/shizhang-stable:update.json > "$RUNNER_TEMP/previous-update.json"
+          export UPDATE_BRANCH=shizhang-stable
+          if [[ "$RELEASE_TAG" == *-preview.* ]]; then UPDATE_BRANCH=shizhang-preview; fi
+          remote_ref=$(git ls-remote --heads origin "refs/heads/$UPDATE_BRANCH")
+          if [[ -n "$remote_ref" ]]; then
+            git fetch origin "refs/heads/$UPDATE_BRANCH:refs/remotes/origin/$UPDATE_BRANCH"
+            git show "origin/$UPDATE_BRANCH:update.json" > "$RUNNER_TEMP/previous-update.json"
+          else
+            [[ "$UPDATE_BRANCH" == shizhang-preview ]]
+          fi
           java_real=$(readlink -f "$(which java)")
           sudo chmod go-w "$ANDROID_HOME/build-tools/35.0.0/aapt" "$ANDROID_HOME/build-tools/35.0.0/lib/apksigner.jar" "$java_real" /usr/bin/openssl
           JAVA_REAL_BIN="$java_real" python - <<'PY'
@@ -329,12 +340,17 @@ jobs:
           crypto = m.OpenSSL.from_path('/usr/bin/openssl')
           public = Path(m.PUBLIC_KEY).read_bytes()
           prev_path = Path(os.environ['RUNNER_TEMP']) / 'previous-update.json'
-          prev_bytes = prev_path.read_bytes()
-          try:
-              previous = m.verify(prev_bytes, public, crypto, m.REPOSITORY, None)
-          except m.ManifestError:
-              previous = m.verify(prev_bytes, public, crypto, 'Xeubad/huayoupu-ledger', None)
-          next_seq = int(previous.fields['sequence']) + 1
+          branch = os.environ['UPDATE_BRANCH']
+          previous = None
+          if prev_path.exists():
+              prev_bytes = prev_path.read_bytes()
+              try:
+                  previous = m.verify(prev_bytes, public, crypto, m.REPOSITORY, None, branch)
+              except m.ManifestError:
+                  if branch != m.CHANNEL:
+                      raise
+                  previous = m.verify(prev_bytes, public, crypto, 'Xeubad/huayoupu-ledger', None, branch)
+          next_seq = int(previous.fields['sequence']) + 1 if previous else 1
 
           meta = json.loads(Path('release/build-info.json').read_text(encoding='utf-8'))
           version = meta['version']
@@ -356,7 +372,7 @@ jobs:
                       if clean:
                           notes.append(clean)
                   idx += 1
-          release_notes = '\n'.join(notes) or f'拾账 v{version} 正式发布'
+          release_notes = '\n'.join(notes) or f'拾账 v{version} 发布'
           if len(release_notes.encode('utf-16-le')) // 2 > m.NOTES_LIMIT:
               release_notes = release_notes[:900]
 
@@ -369,7 +385,7 @@ jobs:
           raw = m.prepare_release(
               apk_path, version, version_code, os.environ['EXPECTED_CERT_SHA256'], sha256,
               tools, next_seq, expiry, previous, m.REPOSITORY, now,
-              release_notes=release_notes, resolve_asset_path=m.resolve_github_asset_path
+              release_notes=release_notes, resolve_asset_path=m.resolve_github_asset_path, channel=branch
           )
 
           key_file = Path(os.environ['RUNNER_TEMP']) / 'manifest-key.pem'
@@ -388,13 +404,18 @@ jobs:
               pass_file.unlink(missing_ok=True)
 
           envelope = m.wrap(raw, sig)
-          accepted = m.verify(envelope, public, crypto, m.REPOSITORY, now)
+          accepted = m.verify(envelope, public, crypto, m.REPOSITORY, now, branch)
           accepted.accept_after(previous)
           out = Path(os.environ['RUNNER_TEMP']) / 'new-update.json'
           out.write_bytes(envelope)
-          print(f'Signed shizhang-stable update.json sequence={accepted.fields["sequence"]} tag={accepted.fields["tag"]}')
+          print(f'Signed {branch} update.json sequence={accepted.fields["sequence"]} tag={accepted.fields["tag"]}')
           PY
-          git worktree add "$RUNNER_TEMP/stable-branch" origin/shizhang-stable
+          if git show-ref --verify --quiet "refs/remotes/origin/$UPDATE_BRANCH"; then
+            git worktree add --detach "$RUNNER_TEMP/stable-branch" "origin/$UPDATE_BRANCH"
+          else
+            git worktree add --detach "$RUNNER_TEMP/stable-branch" HEAD
+            git -C "$RUNNER_TEMP/stable-branch" switch --orphan preview-manifest-init
+          fi
           cp "$RUNNER_TEMP/new-update.json" "$RUNNER_TEMP/stable-branch/update.json"
           (
             cd "$RUNNER_TEMP/stable-branch"
@@ -402,5 +423,5 @@ jobs:
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git add update.json
             git commit -m "chore(release): 发布拾账 $RELEASE_TAG 更新清单"
-            git push origin HEAD:shizhang-stable
+            git push origin "HEAD:refs/heads/$UPDATE_BRANCH"
           )

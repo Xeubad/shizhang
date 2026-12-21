@@ -390,6 +390,8 @@ class ResultAccountPopupTest {
         val now=System.currentTimeMillis()
         val record=(app.store.ingest(Capture(Source.OCR,"com.tencent.mm","合成分类测试",now),
             ParsedBill(2250,Direction.EXPENSE,"合成测试商户","餐饮",now,"SYNTHETIC-${UUID.randomUUID()}",true,"")) as IngestResult.Saved).record
+        val merchantKey = requireNotNull(net.ankio.ledger.data.MerchantNames.key(record.bill.merchant))
+        val previousPreference = app.store.merchantPreference(merchantKey, Direction.EXPENSE)
         val path="交通/打车"
         val originalIcon=app.store.categoryIcons().firstOrNull { it.direction==Direction.EXPENSE && it.path==path }?.icon
         var banner:RecognitionBanner?=null
@@ -469,6 +471,7 @@ class ResultAccountPopupTest {
             }
             val saved = requireNotNull(app.store.get(record.id))
             assertEquals(record.copy(bill=record.bill.copy(category=path)), saved)
+            assertEquals(previousPreference, app.store.merchantPreference(merchantKey, Direction.EXPENSE))
             assertEquals(record.revision + 1, saved.revision)
             SystemClock.sleep(350)
             capture(app,automation,"category-result-changed.png")

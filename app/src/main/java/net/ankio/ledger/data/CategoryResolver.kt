@@ -34,7 +34,7 @@ object CategoryResolver {
     fun resolve(input: DecisionInput): Decision {
         val result = decide(input)
         val source = when (result.source) {
-            ChoiceSource.USER, ChoiceSource.BRAND -> MEMORY
+            ChoiceSource.USER, ChoiceSource.BRAND, ChoiceSource.SCENE -> MEMORY
             ChoiceSource.HISTORY -> if (input.validPath(input.legacyMemory) != null) MEMORY else HISTORY
             ChoiceSource.AI -> AI
             ChoiceSource.LOCAL -> LOCAL

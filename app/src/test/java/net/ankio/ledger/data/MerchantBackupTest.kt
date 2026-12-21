@@ -18,6 +18,28 @@ class MerchantBackupTest {
         }
     }
 
+    @Test fun restoresSceneOnlyMerchantWithoutInventingDefault() {
+        val name = "华南合成商店"
+        val scene = JSONObject().put("id", "one").put("keywords", JSONArray().put("零食")).put("path", "餐饮/零食")
+        val profile = JSONObject().put("key", MerchantNames.key(name)).put("name", name).put("direction", "EXPENSE")
+            .put("source", "auto").put("category", "").put("scenes", JSONArray().put(scene))
+        val root = ledger().put("merchantProfiles", JSONArray().put(profile))
+        val decoded = LedgerBackup.decodeMetadata(root).merchantProfiles.single()
+        assertEquals("", decoded.category)
+        assertEquals(listOf(MerchantScene("one", listOf("零食"), "餐饮/零食")), decoded.scenes)
+        profile.put("name", "另一家合成商店")
+        assertThrows(IllegalArgumentException::class.java) { LedgerBackup.decodeMetadata(root) }
+    }
+
+    @Test fun invalidSceneIsNotSilentlyDroppedDuringRestore() {
+        val entries = profiles(1)
+        val scene = JSONObject().put("id", "first").put("keywords", JSONArray().put(" ")).put("path", "交通/打车")
+        entries.getJSONObject(0).put("scenes", JSONArray().put(scene))
+        assertThrows(IllegalArgumentException::class.java) {
+            LedgerBackup.decodeMetadata(ledger().put("merchantProfiles", entries))
+        }
+    }
+
     @Test fun oldBackupWithoutProfilesIsAccepted() {
         assertTrue(LedgerBackup.decodeMetadata(ledger()).merchantProfiles.isEmpty())
     }

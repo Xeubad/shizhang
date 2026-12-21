@@ -2,8 +2,11 @@ package net.ankio.ledger.data
 
 import android.content.ContentValues
 import android.content.Context
+import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import net.ankio.ledger.capture.RecognitionTiming
+import net.ankio.ledger.core.PaymentApps
 import net.ankio.ledger.core.Source
 import org.json.JSONArray
 import org.json.JSONObject
@@ -17,6 +20,7 @@ class RecognitionTasks(context:Context,private val name:String="recognition.db",
         db.execSQL("CREATE INDEX IF NOT EXISTS tasks_created ON tasks(created_at DESC,id DESC)")
         db.execSQL("CREATE INDEX IF NOT EXISTS tasks_status ON tasks(status,id)")
         db.execSQL("CREATE INDEX IF NOT EXISTS tasks_record ON tasks(record_id,id DESC)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS tasks_payment_timing ON tasks(origin,created_at DESC,id DESC) WHERE source='OCR' AND status='SUCCEEDED' AND record_id>0")
         var migratedBytes=0L
         db.rawQuery("SELECT id,length(image),created_at,status FROM tasks WHERE image IS NOT NULL",null).use { c ->
             while(c.moveToNext()) {
@@ -47,6 +51,44 @@ class RecognitionTasks(context:Context,private val name:String="recognition.db",
         if(key=="stage")app?.executionLog?.event("model","recognition",value.take(80),JSONObject().put("taskId",id))
         writableDatabase.update("tasks",ContentValues().apply { put("diagnostic",json.toString()) },"id=?",arrayOf(id.toString()))
     }
+    /** 与 diagnose 共用锁，保留旧版截图年龄字段；只存阶段和耗时，不存账单或提示文本。 */
+    @Synchronized internal fun savePaymentTiming(id: Long, sample: RecognitionTiming.Sample): Boolean {
+        if (!sample.state.terminal) return false
+        val args = arrayOf(id.toString())
+        val diagnostic = readableDatabase.rawQuery(
+            "SELECT diagnostic FROM tasks WHERE id=? AND $PAYMENT_SUCCESS", args
+        ).use { c -> if (c.moveToFirst()) JSONObject(c.getString(0)) else return false }
+        diagnostic.put("paymentTiming", sample.toJson())
+        return writableDatabase.update("tasks", ContentValues().apply {
+            put("diagnostic", diagnostic.toString())
+        }, "id=?", args) == 1
+    }
+
+    // 仅首次成功任务代表该笔；退款或重复任务后来可能被重新关联到同一个 record_id。
+    internal fun paymentTimingHistory(): JSONArray = JSONArray().apply {
+        val query = """SELECT id,record_id,created_at,diagnostic,origin FROM tasks t
+            WHERE $PAYMENT_SUCCESS AND origin=?
+            AND NOT EXISTS (SELECT 1 FROM tasks earlier WHERE earlier.record_id=t.record_id
+                AND earlier.id<t.id AND $PAYMENT_SUCCESS)
+            ORDER BY created_at DESC,id DESC LIMIT 20"""
+        for (origin in paymentChannels.keys) {
+            readableDatabase.rawQuery(query, arrayOf(origin)).use { c ->
+                while (c.moveToNext()) put(c.paymentTimingRow())
+            }
+        }
+    }
+
+    internal fun paymentTimingForRecord(id: Long): JSONObject? = readableDatabase.rawQuery(
+        "SELECT id,record_id,created_at,diagnostic,origin FROM tasks WHERE record_id=? AND $PAYMENT_SUCCESS ORDER BY id LIMIT 1",
+        arrayOf(id.toString())
+    ).use { c -> if (c.moveToFirst()) c.paymentTimingRow() else null }
+
+    private fun Cursor.paymentTimingRow(): JSONObject {
+        val timing = JSONObject(getString(3)).optJSONObject("paymentTiming")
+        return JSONObject().put("id", getLong(0)).put("recordId", getLong(1)).put("createdAt", getLong(2))
+            .put("channel", paymentChannels.getValue(getString(4))).put("timing", timing ?: JSONObject.NULL)
+    }
+
     private var firstSessionTaskId:Long?=null
     @Synchronized fun create(source:Source,origin:String):Long = writableDatabase.insertOrThrow("tasks",null,ContentValues().apply {
         put("source",source.name);put("origin",origin);put("created_at",System.currentTimeMillis())
@@ -180,5 +222,11 @@ class RecognitionTasks(context:Context,private val name:String="recognition.db",
             update(id,if(resume)"QUEUED" else "FAILED",if(resume)"已恢复截图，等待识别" else "上次识别被系统中断，请重新摇动或导入截图")
         }
     }
-    companion object { val STATUSES=setOf("CAPTURING","QUEUED","RECOGNIZING","SUCCEEDED","REVIEW","FAILED","NO_BILL","DUPLICATE","CANCELLED","SKIPPED") }
+    companion object {
+        val STATUSES=setOf("CAPTURING","QUEUED","RECOGNIZING","SUCCEEDED","REVIEW","FAILED","NO_BILL","DUPLICATE","CANCELLED","SKIPPED")
+        private val paymentChannels = mapOf("payment_auto:${PaymentApps.ALIPAY}" to "alipay", "payment_auto:${PaymentApps.WECHAT}" to "wechat")
+        // 历史失败任务手动补录后也变为 SUCCEEDED，且保留原来的自动来源。
+        private const val PAYMENT_SUCCESS = "source='OCR' AND status='SUCCEEDED' AND record_id>0 " +
+            "AND origin IN ('payment_auto:${PaymentApps.ALIPAY}','payment_auto:${PaymentApps.WECHAT}') AND message<>'已手动补录账单'"
+    }
 }

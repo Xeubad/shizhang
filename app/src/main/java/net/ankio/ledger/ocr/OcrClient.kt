@@ -217,6 +217,7 @@ class OcrClient internal constructor(
             reason = reasons,
             timeExplicit = bill.occurredAt != null,
             refund = bill.refund,
+            sceneClues = localBill?.sceneClues.orEmpty(),
         )
         val decision = categoryDecision(merged, bill.category)
         return RecognitionResult(

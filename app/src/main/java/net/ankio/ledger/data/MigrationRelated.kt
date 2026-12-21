@@ -134,9 +134,15 @@ internal class MigrationRelated(private val files: MigrationFiles) : MigrationSt
             "categoryArchive" -> CategoryState.set(db, direction, path, row.getBoolean("selfArchived"))
             "categoryNames" -> CategoryNames.set(db, CategoryRename(direction, path, row.getString("name")))
             "categoryIcons" -> CategoryIcons.set(db, direction, path, row.getString("icon"))
-            "merchantProfiles" -> MerchantProfiles.upsert(db, MerchantProfile(row.getString("key"), direction,
-                row.getString("name"), row.getString("category"), BillTags.decode(row.getJSONArray("tags").toString()),
-                row.getString("note"), row.getString("source"), row.integer("updatedAt")))
+            "merchantProfiles" -> {
+                val key = row.getString("key")
+                MerchantProfiles.upsert(db, MerchantProfile(key, direction, row.getString("name"), row.getString("category"),
+                    BillTags.decode(row.getJSONArray("tags").toString()), row.getString("note"), row.getString("source"),
+                    row.integer("updatedAt")))
+                val scenes = MerchantScenes.decode(row)
+                scenes.forEach { MerchantScenes.insert(db, key, direction, it) }
+                if (scenes.isNotEmpty()) MerchantChoiceStore.nextSequence(db)
+            }
             "confirmedAliases" -> MerchantAliases.link(db, row.getString("alias"), row.getString("brand"), direction)
             "forgottenThrough", "merchantChoices" -> {
                 val mode = if (kind == "forgottenThrough") "FORGET" else row.getString("mode")

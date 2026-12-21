@@ -1,0 +1,74 @@
+/* 沿用全屏 sheet 的滚动区，筛选栏和底部操作随长列表停靠。 */
+#ls-settings {
+  color:var(--ink);
+  font-size:.92rem;
+  line-height:1.5;
+  overflow-wrap:anywhere;
+  font-variant-numeric:tabular-nums;
+}
+#ls-settings h3 {margin:18px 0 4px;font-size:1.04rem}
+#ls-settings p, #ls-settings small {display:block;margin:0;font-size:.81rem;color:var(--muted)}
+#ls-settings button {min-height:44px;min-width:0;font:inherit;white-space:normal}
+#ls-settings button:active, #ls-settings summary:active, #ls-settings .ls-account:active {opacity:.7}
+#ls-settings :focus-visible {outline:2px solid var(--accent);outline-offset:2px}
+#ls-settings .ls-intro, #ls-settings .ls-account, #ls-settings .ls-filters {
+  display:flex;align-items:center;justify-content:space-between;gap:12px;
+}
+#ls-settings .ls-intro {padding:6px 0 10px}
+#ls-reset {flex:none;color:var(--accent);padding:0}
+#ls-settings .ls-field, #ls-settings .ls-category {
+  display:grid;
+  grid-template-columns:minmax(0,1fr) minmax(7em,38%);
+  align-items:center;
+  column-gap:10px;
+  padding:8px 0;
+  border-bottom:1px solid var(--line);
+  scroll-margin-block:5rem;
+}
+#ls-settings input:not([type=checkbox]), #ls-settings select {
+  width:100%;min-width:0;min-height:44px;
+  font:inherit;color:var(--ink);background:var(--soft);
+  padding:8px 9px;border:1px solid var(--line);border-radius:11px;
+}
+#ls-settings .ls-field input {text-align:right}
+#ls-settings .ls-accounts {border-bottom:1px solid var(--line)}
+#ls-settings summary {cursor:pointer;font-weight:600;padding:14px 0;min-height:48px}
+#ls-settings .ls-account {padding:8px 0;min-height:52px}
+#ls-settings input[type=checkbox] {flex:none;width:20px;height:20px;accent-color:var(--accent);margin:0}
+#ls-settings .ls-account input[role=switch] {
+  appearance:none;-webkit-appearance:none;width:44px;height:26px;padding:3px;
+  border:0;border-radius:14px;background:var(--muted);
+}
+#ls-settings .ls-account input[role=switch]::after {
+  content:'';display:block;width:20px;height:20px;border-radius:50%;background:var(--surface);
+}
+#ls-settings .ls-account input[role=switch]:checked {background:var(--action)}
+#ls-settings .ls-account input[role=switch]:checked::after {background:var(--on-action);transform:translateX(18px)}
+#ls-settings .ls-check {display:flex;align-items:center;gap:7px;min-height:44px;font-size:.86rem}
+#ls-settings .ls-category .ls-check {grid-column:1/-1;justify-self:end;color:var(--muted)}
+#ls-settings .ls-category:focus-within, #ls-settings .ls-current {color:var(--accent);background:var(--selected)}
+#ls-settings .ls-filters, #ls-settings .ls-actions {
+  position:sticky;z-index:1;background:var(--page);padding:10px 0;
+}
+html[data-ui-theme=native] #ls-settings .ls-filters, html[data-ui-theme=native] #ls-settings .ls-actions {background:var(--surface)}
+#ls-settings .ls-filters {top:0;border-bottom:1px solid var(--line)}
+#ls-settings .ls-filters .ls-check {flex:none}
+#ls-settings .ls-actions {bottom:0;border-top:1px solid var(--line);padding-bottom:4px}
+#ls-settings .sheet-actions {margin:0}
+#ls-settings .sheet-actions button {padding:11px 6px;background:var(--soft);color:var(--ink)}
+#ls-settings #ls-save {background:var(--action);color:var(--on-action);font-weight:600}
+#ls-settings #ls-status:not(:empty) {color:var(--accent);margin-bottom:8px}
+#ls-settings #ls-empty {padding:24px 0;text-align:center}
+body.large-text #ls-settings .ls-field {grid-template-columns:minmax(0,1fr);row-gap:5px}
+body.large-text #ls-settings .ls-category {grid-template-columns:minmax(0,1fr) minmax(0,44%)}
+body.large-text #ls-settings .ls-filters {flex-wrap:wrap;gap:2px 10px}
+body.large-text #ls-settings .ls-filters input[type=search] {flex:1 1 7em}
+@media (max-width:340px) {
+  #ls-settings .ls-field {grid-template-columns:minmax(0,1fr);row-gap:5px}
+}
+@media (max-height:460px) {
+  #ls-settings .ls-filters, #ls-settings .ls-actions {position:static}
+}
+@media (prefers-reduced-motion:no-preference) {
+  #ls-settings .ls-account input::after {transition:transform .16s ease-out}
+}

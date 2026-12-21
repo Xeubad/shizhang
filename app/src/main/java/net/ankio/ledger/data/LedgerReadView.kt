@@ -94,9 +94,10 @@ class LedgerReadView(private val store:LedgerStore) {
                 query.cursor?.occurredAt, query.cursor?.id, "", query.reimbursement, true, query.drill, db)
         }
 
-    private fun statisticsWindow(from: String, through: String): Window {
-        val first = LocalDate.parse(from)
-        val last = LocalDate.parse(through)
+    private fun statisticsWindow(from: String, through: String): Window =
+        statisticsWindow(LocalDate.parse(from), LocalDate.parse(through))
+
+    private fun statisticsWindow(first: LocalDate, last: LocalDate): Window {
         require(first >= LocalDate.of(1800, 1, 1) && last <= LocalDate.of(2100, 12, 31) && first <= last)
         val zone = ZoneId.systemDefault()
         // 界面包含结束日，查询用次日零点作为上界，避免跨夏令时漏单。
@@ -144,6 +145,12 @@ class LedgerReadView(private val store:LedgerStore) {
                 "categoryExact" -> {
                     where.append(" AND r.category=?")
                     args += drill.key
+                }
+                "categorySmall" -> {
+                    val small = requireNotNull(drill.smallExpense)
+                    where.append(" AND r.category=? AND ${smallExpensePredicate(ReimbursementStore.statisticalAmountSql())}")
+                    args += small.category
+                    args += small.thresholdCents.toString()
                 }
                 else -> {
                     val dimension = StatisticsDimensions.all(ReimbursementStore.statisticalAmountSql()).first { it.type == drill.type }
@@ -199,6 +206,47 @@ class LedgerReadView(private val store:LedgerStore) {
             read(db).also { db.setTransactionSuccessful() }
         } finally {
             db.endTransaction()
+        }
+    }
+
+    // rawQuery 的参数绑定为文本；净额是表达式，必须显式按整数而不是存储类型比较。
+    private fun smallExpensePredicate(amount: String) =
+        "r.direction='EXPENSE' AND $amount BETWEEN 1 AND CAST(? AS INTEGER)"
+
+    internal fun lifestyleWindows(today: LocalDate, thresholdCents: Long, reimbursement: String): JSONObject {
+        require(thresholdCents in SMALL_EXPENSE_CENTS)
+        val filter = reimbursementWhere(reimbursement)
+        val rolling = statisticsWindow(today.minusDays(29), today)
+        val calendar = statisticsWindow(today.withDayOfMonth(1).minusMonths(3), today)
+        val amount = ReimbursementStore.statisticalAmountSql()
+        val scope = "r.state='POSTED' AND r.occurred_at>=? AND r.occurred_at<? " +
+            "AND NOT EXISTS(SELECT 1 FROM record_deletions d WHERE d.record_id=r.id)"
+        return statisticsSnapshot { db ->
+            val latte = JSONArray()
+            db.rawQuery(
+                "SELECT r.category,SUM($amount),COUNT(*) FROM records r " +
+                    "WHERE $scope$filter AND ${smallExpensePredicate(amount)} GROUP BY 1 ORDER BY 2 DESC,1",
+                arrayOf(rolling.start.toString(), rolling.end.toString(), thresholdCents.toString()),
+            ).use { cursor ->
+                while (cursor.moveToNext()) latte.put(JSONObject().put("name", cursor.getString(0))
+                    .put("amount", cursor.getLong(1)).put("count", cursor.getLong(2)))
+            }
+            // 月度基准不跟随统计页的报销筛选，也不限制单笔上限。
+            val months = JSONArray()
+            db.rawQuery(
+                "SELECT substr(${StatisticsDimensions.DAY_SQL},1,7),r.category,SUM($amount),COUNT(*) FROM records r " +
+                    "WHERE $scope AND r.direction='EXPENSE' AND $amount>0 GROUP BY 1,2 ORDER BY 1,2",
+                arrayOf(calendar.start.toString(), calendar.end.toString()),
+            ).use { cursor ->
+                while (cursor.moveToNext()) months.put(JSONObject().put("month", cursor.getString(0))
+                    .put("name", cursor.getString(1)).put("amount", cursor.getLong(2)).put("count", cursor.getLong(3)))
+            }
+            val accounts = JSONArray()
+            for (account in store.accounts()) {
+                accounts.put(JSONObject().put("uid", account.uid).put("name", account.name).put("type", account.type.name)
+                    .put("amountCents", account.amountCents).put("includedInAssets", account.includedInAssets))
+            }
+            JSONObject().put("latte", latte).put("months", months).put("accounts", accounts)
         }
     }
 

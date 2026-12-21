@@ -264,6 +264,12 @@ class LedgerStore(context: Context, private val name: String = "ledger.db", priv
         MerchantAliases.create(db)
         CategoryOperations.create(db)
         MigrationSql.createSchema(db)
+        createMerchantScenes(db)
+    }
+
+    private fun createMerchantScenes(db: SQLiteDatabase) {
+        MerchantScenes.create(db)
+        db.addColumnIfMissing("records", "scene_clues", "TEXT")
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -291,6 +297,7 @@ class LedgerStore(context: Context, private val name: String = "ledger.db", priv
             CategoryOperations.create(db)
         }
         if (oldVersion < 28) MigrationSql.createSchema(db)
+        if (oldVersion < 29) createMerchantScenes(db)
     }
 
     private fun addManualMerchantFlag(db: SQLiteDatabase) {
@@ -991,7 +998,8 @@ class LedgerStore(context: Context, private val name: String = "ledger.db", priv
 
     @Synchronized
     internal fun saveWithRequest(record: LedgerRecord, selectedAccountUid: String?, accountSelectionSpecified: Boolean,
-                                 intent: ChoiceIntent?, request: SaveRequest?, taskId: Long = 0): LedgerRecord {
+                                 intent: ChoiceIntent?, request: SaveRequest?, taskId: Long = 0,
+                                 categoryOnce: Boolean = false): LedgerRecord {
         val db = writableDatabase
         db.beginTransaction()
         try {
@@ -1011,6 +1019,7 @@ class LedgerStore(context: Context, private val name: String = "ledger.db", priv
                 require(previous == null || previous.state == RecordState.POSTED || previous.state == RecordState.REVIEW) { "账单不可编辑" }
             }
             val direction = requireNotNull(record.bill.direction) { "请选择收入或支出" }
+            require(!categoryOnce || previous?.state == RecordState.POSTED) { "仅已入账账单可单次调整分类" }
             val changedCategory = previous?.bill?.category != record.bill.category || previous.bill.direction != direction
             if (previous?.state == RecordState.REVIEW || intent != null || request != null && changedCategory) {
                 require(record.bill.category in categoryNames(direction)) { "分类已变更，请重新选择" }
@@ -1072,11 +1081,12 @@ class LedgerStore(context: Context, private val name: String = "ledger.db", priv
             ReimbursementStore.validateStoredRelationships(db)
             val saved = requireNotNull(get(id))
             if (taskId > 0) bindTask(db, taskId, saved)
+            if (categoryOnce && intent == null) MerchantKnowledge.promoteLocal(db, saved.uid, false)
             if (request != null) {
                 MerchantChoiceStore.rememberSave(db, saved, request)
                 if (intent != null) {
                     val changed = previous?.bill?.category != saved.bill.category || previous.bill.direction != saved.bill.direction
-                    MerchantChoiceStore.applyChoice(db, saved, intent, request, changed)
+                    MerchantChoiceStore.applyChoice(db, saved, intent, request, changed, categoryOnce)
                 }
             }
             db.setTransactionSuccessful()
@@ -1686,7 +1696,7 @@ class LedgerStore(context: Context, private val name: String = "ledger.db", priv
         return ids
     }
 
-    companion object { const val DATABASE_VERSION = 28
+    companion object { const val DATABASE_VERSION = 29
         const val UNDO_WINDOW_MS=6_000L
         private const val PREFS_CATEGORY_MIGRATION = "ledger_category_migration"
         private const val KEY_CATEGORY_MIGRATION_CHANGED = "changed"
@@ -1859,6 +1869,13 @@ class LedgerStore(context: Context, private val name: String = "ledger.db", priv
         val paths = catalogPaths(direction)
         val valid = CategoryCatalog.usable(paths, direction, CategoryState.disabled(readableDatabase, direction))
         val key = MerchantNames.key(bill.merchant)
+        if (key != null && bill.sceneClues.isNotEmpty()) {
+            val rules = MerchantScenes.read(readableDatabase, key, direction)[key to direction].orEmpty()
+            val path = MerchantScenes.match(rules, bill.sceneClues, valid.toSet())
+            if (path != null && !MerchantKnowledge.forgotten(readableDatabase, key, direction)) {
+                return AutomaticCategory(bill.copy(category = path, categorySource = ChoiceSource.SCENE), false)
+            }
+        }
         // 上游已综合历史和模型。事务内按最终商户重读手选，并再次验证识别结果和渠道默认值。
         val result = decide(DecisionInput(direction, key, valid.toSet(), local = bill.category,
             manual = key?.let { merchantPreference(it, direction) },
@@ -1884,11 +1901,11 @@ class LedgerStore(context: Context, private val name: String = "ledger.db", priv
         return true
     }
 
-    @Synchronized fun updateBillCategory(id: Long, intent: ChoiceIntent): ChoiceReceipt {
+    @Synchronized fun updateBillCategory(id: Long, intent: ChoiceIntent, categoryOnce: Boolean = false): ChoiceReceipt {
         val db = writableDatabase
         db.beginTransaction()
         try {
-            val request = intent.cardRequest(id)
+            val request = intent.cardRequest(id, categoryOnce)
             MerchantChoiceStore.receipt(db, request)?.let {
                 db.setTransactionSuccessful()
                 return it
@@ -1906,7 +1923,7 @@ class LedgerStore(context: Context, private val name: String = "ledger.db", priv
                 "id=? AND uid=?", arrayOf(id.toString(), row.uid)) == 1)
             val saved = requireNotNull(get(id))
             MerchantChoiceStore.rememberSave(db, saved, request)
-            val receipt = MerchantChoiceStore.applyChoice(db, saved, intent, request, category != row.bill.category)
+            val receipt = MerchantChoiceStore.applyChoice(db, saved, intent, request, category != row.bill.category, categoryOnce)
             db.setTransactionSuccessful()
             return receipt
         } finally { db.endTransaction() }
@@ -2241,6 +2258,9 @@ class LedgerStore(context: Context, private val name: String = "ledger.db", priv
     }
 
     private fun values(r: LedgerRecord) = ContentValues().apply {
+        // 待确认账单需在重开后按最终商户重判；入账后不再需要单独保存商品字段。
+        put("scene_clues", r.bill.sceneClues.takeIf { r.state == RecordState.REVIEW && it.isNotEmpty() }
+            ?.let { JSONArray(it).toString() })
         put("uid", r.uid); put("source", r.capture.source.name); put("origin", r.capture.origin)
         put("raw_text", r.capture.text); put("received_at", r.capture.receivedAt)
         put("amount", r.bill.amountCents); put("direction", r.bill.direction?.name)
@@ -2267,7 +2287,11 @@ class LedgerStore(context: Context, private val name: String = "ledger.db", priv
             ParsedBill(optionalNumber("amount"), optionalText("direction")?.let(Direction::valueOf),
                 text("merchant"), text("category"), number("occurred_at"), optionalText("transaction_id"),
                 number("reliable") == 1L, text("reason"), number("time_explicit") == 1L,
-                optionalText("refund_provider")?.let { RefundInfo(it,number("refund_original"),number("refund_amount"),text("refund_mode"),optionalText("refund_id")) }),
+                optionalText("refund_provider")?.let { RefundInfo(it,number("refund_original"),number("refund_amount"),text("refund_mode"),optionalText("refund_id")) },
+                sceneClues = if (c.getColumnIndex("scene_clues") < 0) emptyList() else optionalText("scene_clues")?.let {
+                    val fields = JSONArray(it)
+                    List(fields.length()) { index -> fields.getString(index) }
+                }.orEmpty()),
             RecordState.valueOf(text("state")), text("reason"), optionalNumber("duplicate_id"), text("note"),
             TransactionIdentities.decode(text("transaction_identities")),BillTags.fromStorage(text("tags")),number("requires_reimbursement")==1L,if(c.getColumnIndex("account_uid")>=0)optionalText("account_uid") else null,if(c.getColumnIndex("account_effect")>=0)number("account_effect") else 0,
             if(c.getColumnIndex("user_provider")>=0)optionalText("user_provider") else null).also { record ->

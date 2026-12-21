@@ -61,6 +61,16 @@ class PaymentRecognitionQueue(private val app:LedgerApp,
             app.changed()
             return true
         }
+        timing?.onFinished { sample ->
+            // 帧提交回调运行于主线程，写入交由应用的 IO 协程，不依赖已结束的队列任务。
+            app.scope.launch {
+                try {
+                    if (app.tasks.savePaymentTiming(id, sample)) app.changed()
+                } catch (error: Exception) {
+                    android.util.Log.w("RecognitionTiming", "Timing unavailable: ${error.javaClass.simpleName}")
+                }
+            }
+        }
         timing?.enter(Stage.QUEUE)
         val work=app.scope.launch(timing ?: EmptyCoroutineContext,start=CoroutineStart.LAZY) {
             val worker=coroutineContext.job
@@ -95,6 +105,7 @@ class PaymentRecognitionQueue(private val app:LedgerApp,
                         message="账单已移除，未新增记账"
                     requireRecognitionActive(::active)
                     timing?.enter(Stage.FEEDBACK)
+                    if (result !is IngestResult.Saved || !message.startsWith("已记账 ¥")) timing?.stop()
                     report(message,false)
                 }
             } catch(cancelled:CancellationException) {

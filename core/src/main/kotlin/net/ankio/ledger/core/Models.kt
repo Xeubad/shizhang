@@ -3,7 +3,7 @@ package net.ankio.ledger.core
 enum class Source { OCR, IMAGE, SMS, NOTIFICATION, MANUAL }
 enum class Direction { EXPENSE, INCOME }
 enum class RecordState { POSTED, REVIEW }
-enum class CategoryChoiceSource { USER, BRAND, HISTORY, AI, LOCAL, CHANNEL, FALLBACK }
+enum class CategoryChoiceSource { USER, BRAND, HISTORY, AI, LOCAL, CHANNEL, FALLBACK, SCENE }
 
 data class Capture(
     val source: Source,
@@ -25,6 +25,8 @@ data class ParsedBill(
     val refund: RefundInfo? = null,
     /** 从识别到入库重判期间保留分类来源，供入库决定学习资格。 */
     val categorySource: CategoryChoiceSource? = null,
+    /** 仅本地 OCR 的商品/交易说明字段，不能用截图全文、商户或 AI 建议替代。 */
+    val sceneClues: List<String> = emptyList(),
 ) {
     val merchantTrusted: Boolean get() = isTrustedMerchant(merchant)
 }

@@ -34,22 +34,27 @@ object LedgerBackup {
             (profile.category.isNotBlank() || profile.category.isEmpty() && profile.source == MerchantProfiles.SOURCE_AUTO) &&
             profile.category.length <= 1024 &&
             profile.merchantName.length <= 1024 && profile.note.length <= 500) { "商户档案字段无效" }
+        require(profile.scenes.isEmpty() || MerchantNames.key(profile.merchantName) == profile.merchantKey) { "场景商户标识无效" }
         BillTags.validate(profile.tags)
     }
 
     internal fun encodeMetadata(store: LedgerStore, records: List<LedgerRecord>, channels: ChannelSettings): JSONObject {
         val profiles = JSONArray()
+        val scenes = MerchantScenes.read(store.readableDatabase)
         for (direction in Direction.entries) {
             // 多读一份检测总量溢出，避免将截断后的备份报为成功。
             val remaining = MAX_PROFILES - profiles.length()
             val batch = store.recentProfiles(direction, limit = remaining + 1)
             if (batch.size > remaining) throw ProfileLimitExceeded()
-            for (profile in batch) {
+            for (row in batch) {
+                val profile = row.copy(scenes = scenes[row.merchantKey to direction].orEmpty())
                 validateProfile(profile)
                 profiles.put(JSONObject().put("key", profile.merchantKey).put("direction", direction.name)
                     .put("name", profile.merchantName).put("category", profile.category)
                     .put("tags", JSONArray(profile.tags)).put("note", profile.note)
-                    .put("source", profile.source).put("updatedAt", profile.updatedAt))
+                    .put("source", profile.source).put("updatedAt", profile.updatedAt).apply {
+                        if (profile.scenes.isNotEmpty()) put("scenes", MerchantScenes.json(profile.scenes))
+                    })
             }
         }
         return JSONObject(encode(records, channels, store.accounts(), store.customCategories(),
@@ -574,6 +579,7 @@ object LedgerBackup {
                     note = text("note", ""),
                     source = text("source", MerchantProfiles.SOURCE_USER).ifBlank { MerchantProfiles.SOURCE_USER },
                     updatedAt = obj.optLong("updatedAt", 0L),
+                    scenes = MerchantScenes.decode(obj),
                 ).also(::validateProfile)
             }
         }

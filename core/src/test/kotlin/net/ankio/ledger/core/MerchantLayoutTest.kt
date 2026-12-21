@@ -6,6 +6,16 @@ import org.junit.Test
 class MerchantLayoutTest {
     private val paidRows = listOf(line("¥10.00", 300, 600, 528, 670), line("付款成功", 310, 850, 518, 900))
 
+    @Test fun merchantSceneCluesComeOnlyFromProductFields() {
+        val rows = paidRows + listOf(
+            LocalOcrLine("商品：奶茶"), LocalOcrLine("商品说明 午餐"), LocalOcrLine("商品名称:酸奶"),
+            LocalOcrLine("交易说明"), LocalOcrLine("地铁"), LocalOcrLine("商品推荐：打车"),
+            LocalOcrLine("付款方式：外卖卡"), LocalOcrLine("广告 打车"), LocalOcrLine("商品"), LocalOcrLine("推荐：打车"),
+        )
+        val bill = alipay(rows)
+        assertEquals(listOf("奶茶", "午餐", "酸奶", "地铁"), bill.sceneClues)
+    }
+
     @Test fun payeeMetadataCannotOutrankAnActualName() {
         for (noise in listOf("收款方信息", "收款方账号：abc***", "收款方账户:abc***")) {
             val bill = alipay(paidRows + listOf(LocalOcrLine(noise), LocalOcrLine("收款方：合成早餐铺")))

@@ -49,7 +49,7 @@ internal class CategoryPickerView(context: Context) : LinearLayout(context) {
         isSmoothScrollingEnabled = false
         isVerticalFadingEdgeEnabled = false
     }
-    private val confirm = colors.action("确认").apply { tag = "category-confirm" }
+    private val confirm = colors.action("只改这笔").apply { tag = "category-confirm" }
     private val cancel = colors.action("取消").apply { tag = "category-cancel" }
     private var roots = emptyList<CategoryNode>()
     private var parentNode: CategoryNode? = null

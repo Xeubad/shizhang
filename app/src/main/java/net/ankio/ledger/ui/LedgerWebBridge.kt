@@ -38,8 +38,10 @@ import net.ankio.ledger.data.MIGRATION_WRITES_ENABLED
 import net.ankio.ledger.data.MigrationErrorCode
 import net.ankio.ledger.data.ReceiptLookup
 import net.ankio.ledger.data.MerchantNames
+import net.ankio.ledger.data.excludesManualMerchant
 import org.json.JSONObject
 import kotlinx.coroutines.launch
+import java.time.LocalDate
 
 /** Exposed only to the packaged ledger page; native storage remains the source of truth. */
 class LedgerWebBridge(private val activity: MainActivity) {
@@ -574,13 +576,29 @@ class LedgerWebBridge(private val activity: MainActivity) {
             .put("migrationWritesEnabled", MIGRATION_WRITES_ENABLED)
     }
 
+    // 只在打开识别记录时读取，避免每次刷新首页都查询两组历史。
+    @JavascriptInterface
+    fun paymentTimingHistory(): String = try {
+        JSONObject().put("ok", true).put("rows", app.tasks.paymentTimingHistory()).toString()
+    } catch (_: Exception) {
+        failure("无法读取识别记录，请重试").toString()
+    }
+
+    private fun LedgerRecord.sceneKey(): String? =
+        if (excludesManualMerchant() || bill.direction == null) null else MerchantNames.key(bill.merchant)
+
     @JavascriptInterface
     fun recordDetails(id:Long):String = try {
         val record=requireNotNull(app.store.get(id)) { "账单已不存在" }
         val ids=setOf(id);val owners=app.store.availableScreenshotOwners(ids)
         val iconKey=app.store.merchantIconKeys(ids)[id]
         val task=app.tasks.metadataForRecords(ids).optJSONObject(0)
+        val timing = if (record.capture.source == Source.OCR) runCatching {
+            app.tasks.paymentTimingForRecord(id)
+        }.getOrNull() else null
         JSONObject().put("ok",true).put("record",JSONObject().put("id",id).put("uid",record.uid)
+            .put("merchantKey", record.sceneKey() ?: JSONObject.NULL)
+            .put("paymentTiming", timing ?: JSONObject.NULL)
             .put("expectedRev",record.revision.toString())
             .put("hasScreenshot",app.store.screenshotIds(owners,ids).contains(id)).put("historyRevision",app.store.historyRevisions(owners,ids)[id]?:"")
             .put("hasMerchantIcon",iconKey!=null).put("merchantIconKey",iconKey?:JSONObject.NULL)
@@ -677,6 +695,15 @@ class LedgerWebBridge(private val activity: MainActivity) {
     } catch (_: Exception) { failure("统计读取失败，请重试").toString() }
 
     @JavascriptInterface
+    fun lifestyleWindows(today: String, thresholdCents: Long, reimbursement: String, expectedRevision: String): String = try {
+        val date = LocalDate.now()
+        require(today == date.toString())
+        StatisticsReadQuery.readVersioned(expectedRevision, ::statisticsRevision) {
+            LedgerReadView(app.store).lifestyleWindows(date, thresholdCents, reimbursement)
+        }.toString()
+    } catch (_: Exception) { failure("消费画像读取失败，请重试").toString() }
+
+    @JavascriptInterface
     fun statisticsDimensionRecords(json: String): String = try {
         // 允许不透明维度键中的 JSON 转义字符，明细始终只读一页。
         checkInput(json.length <= 65_536, "统计明细请求过大")
@@ -722,6 +749,9 @@ class LedgerWebBridge(private val activity: MainActivity) {
         checkInput(intent == null || request != null && intent.opId == request.opId &&
             intent.recordUid == request.recordUid && intent.expectedRev == request.expectedRev,
             "请重新确认分类")
+        val categoryOnce = input.opt("categoryOnce") == true
+        checkInput(!input.has("categoryOnce") || input.opt("categoryOnce") is Boolean, "分类选项无效")
+        checkInput(!categoryOnce || intent?.origin == ChoiceOrigin.EDIT, "请重新选择本笔分类")
         val amount = string(input, "amount", 32).trim()
         checkInput(DECIMAL.matches(amount), "请输入有效金额，最多两位小数")
         val cents = Money.parseCents(amount)?.takeIf { it >= 0 }
@@ -744,7 +774,8 @@ class LedgerWebBridge(private val activity: MainActivity) {
             val eligible = setOf("FAILED", "NO_BILL", "CANCELLED", "DUPLICATE")
             checkInput(taskId == 0L || id == 0L, "补录只能新增账单")
             fun finish(savedId: Long, uid: String): JSONObject {
-                checkInput(app.store.get(savedId)?.uid == uid, "账单已不存在，请刷新后重试")
+                val saved = app.store.get(savedId)?.takeIf { it.uid == uid }
+                    ?: throw InvalidInput("账单已不存在，请刷新后重试")
                 if (taskId > 0) {
                     try {
                         synchronized(app.tasks) {
@@ -765,7 +796,12 @@ class LedgerWebBridge(private val activity: MainActivity) {
                 }
                 app.changed()
                 activity.shareRecordConfirmed(savedId, input.optLong("shareTaskId"))
-                return JSONObject().put("ok", true).put("id", savedId)
+                val scene = if (categoryOnce) saved.sceneKey()?.let { key ->
+                    JSONObject().put("id", savedId).put("uid", uid).put("merchantKey", key)
+                        .put("merchant", saved.bill.merchant).put("direction", saved.bill.direction?.name)
+                        .put("category", saved.bill.category)
+                } else null
+                return JSONObject().put("ok", true).put("id", savedId).put("sceneRecord", scene ?: JSONObject.NULL)
             }
             if (receipt != null) {
                 checkInput(binding == null || binding == receipt, "补录关联已变更，请核对账单")
@@ -817,7 +853,8 @@ class LedgerWebBridge(private val activity: MainActivity) {
                         val value=input.get("requiresReimbursement");checkInput(value is Boolean,"报销属性无效");value as Boolean
                     } else base.requiresReimbursement),
                     selectedAccountUid=if(input.has("accountUid")&&!input.isNull("accountUid"))string(input,"accountUid",36) else null,
-                    accountSelectionSpecified=input.has("accountUid"), intent=intent, request=request, taskId=taskId)
+                    accountSelectionSpecified=input.has("accountUid"), intent=intent, request=request, taskId=taskId,
+                    categoryOnce = categoryOnce)
                 finish(saved.id, saved.uid)
             }
         }

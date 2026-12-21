@@ -18,6 +18,7 @@ data class MerchantProfile(
     val note: String = "",
     val source: String = MerchantProfiles.SOURCE_USER,
     val updatedAt: Long = 0,
+    val scenes: List<MerchantScene> = emptyList(),
 )
 
 /**
@@ -164,6 +165,8 @@ object MerchantProfiles {
                 if (get(db, profile.merchantKey, profile.direction) != null ||
                     MerchantKnowledge.hasDecision(db, profile.merchantKey, profile.direction)) return@forEach
                 upsert(db, profile)
+                profile.scenes.forEach { MerchantScenes.insert(db, profile.merchantKey, profile.direction, it) }
+                if (profile.scenes.isNotEmpty()) MerchantChoiceStore.nextSequence(db)
                 added++
             }
             db.setTransactionSuccessful()
@@ -205,8 +208,11 @@ object MerchantProfiles {
             }
         }
 
-    fun delete(db: SQLiteDatabase, merchantKey: String, direction: Direction): Boolean =
-        db.delete(TABLE, "merchant_key = ? AND direction = ?", arrayOf(merchantKey, direction.name)) > 0
+    fun delete(db: SQLiteDatabase, merchantKey: String, direction: Direction): Boolean {
+        val args = arrayOf(merchantKey, direction.name)
+        db.delete("merchant_scene", "merchant_key=? AND direction=?", args)
+        return db.delete(TABLE, "merchant_key=? AND direction=?", args) > 0
+    }
 
     /** 最近若干笔已入账账单的商户分类频次，供 CategoryResolver 判断是否形成稳定习惯。 */
     fun history(

@@ -169,6 +169,7 @@ internal class MerchantKnowledge(private val store: LedgerStore) {
         val query = if (key == null) "$listing ORDER BY 8 DESC,1,2" else "$listing WHERE k.[key]=? AND k.direction=?"
         val rows = JSONArray()
         val available = mutableMapOf<Direction, Set<String>>()
+        val scenes = MerchantScenes.read(db, key, direction)
         db.rawQuery(query, key?.let { arrayOf(it, requireNotNull(direction).name) }).use { c ->
             while (c.moveToNext()) {
                 val keyOnly = c.getString(2).isBlank()
@@ -190,6 +191,7 @@ internal class MerchantKnowledge(private val store: LedgerStore) {
                 }
                 rows.put(JSONObject().put("key", c.getString(0)).put("direction", side.name).put("name", c.getString(2))
                     .put("keyOnly", keyOnly)
+                    .put("scenes", MerchantScenes.json(scenes[c.getString(0) to side].orEmpty()))
                     .put("path", path).put("category", path).put("mode", mode)
                     .put("brandKey", c.getString(8).orEmpty()).put("brandName", c.getString(9).orEmpty())
                     .put("source", source).put("lastChosenSeq", c.getString(6)).put("updatedAt", c.getString(7)))
@@ -269,7 +271,10 @@ internal class MerchantKnowledge(private val store: LedgerStore) {
         val expected = input.getString("expectedRev")
         val brandKey = input.optString("brandKey")
         val confirmed = input.opt("confirmed") == true
-        val hash = payloadHash(action, key, direction, path, expected, brandKey, confirmed)
+        val scene = action == "SCENE_SAVE" || action == "SCENE_DELETE"
+        val hash = if (scene) payloadHash(action, key, direction, path, expected, confirmed,
+            input.opt("sceneId"), input.opt("keywords"), input.opt("recordId"), input.opt("recordUid"))
+        else payloadHash(action, key, direction, path, expected, brandKey, confirmed)
         if (action != "RECORDS") {
             db.rawQuery("SELECT payloadHash,result FROM merchant_receipt WHERE opId=?", arrayOf(opId)).use { c ->
                 if (c.moveToFirst()) {
@@ -297,12 +302,38 @@ internal class MerchantKnowledge(private val store: LedgerStore) {
             return@transaction result
         }
         require(expected == revision(db)) { "商户或分类已更新，请重新打开" }
-        val target = requireNotNull(profiles(db, key, direction).optJSONObject(0)) { "商户不可用" }
+        val previousProfile = profiles(db, key, direction).optJSONObject(0)
+        if (scene) {
+            require(confirmed) { "请确认场景操作" }
+            require(!forgotten(db, key, direction)) { "请先手选分类恢复记忆" }
+            if (action == "SCENE_SAVE") {
+                require(path in store.categoryNames(direction)) { "分类不可用，请重新选择" }
+                val recordName = if (input.has("recordId") || input.has("recordUid")) {
+                    val id = requireNotNull(input.opt("recordId")?.toString()?.toLongOrNull()) { "账单标识无效" }
+                    val row = requireNotNull(store.get(id)) { "账单已不存在" }
+                    require(row.state == RecordState.POSTED && row.uid == input.opt("recordUid") &&
+                        row.bill.direction == direction && row.bill.category == path && !row.excludesManualMerchant() &&
+                        MerchantNames.key(row.bill.merchant) == key) { "商户或账单已变化，请重新打开" }
+                    row.bill.merchant
+                } else null
+                // 迁移后的手选可能只有 merchant_choice。补齐档案才能随档案备份，不能凭空创建默认分类。
+                if (MerchantProfiles.get(db, key, direction) == null) {
+                    val name = requireNotNull(recordName ?: previousProfile?.optString("name")) { "商户不可用" }
+                    require(MerchantNames.key(name) == key) { "商户名称不可用" }
+                    val preference = MerchantChoiceStore.preference(db, key, direction)
+                    MerchantProfiles.upsert(db, MerchantProfile(key, direction, name, preference?.path.orEmpty(),
+                        source = if (preference == null) MerchantProfiles.SOURCE_AUTO else MerchantProfiles.SOURCE_USER,
+                        updatedAt = System.currentTimeMillis()))
+                }
+            }
+        }
+        val target = requireNotNull(previousProfile ?: profiles(db, key, direction).optJSONObject(0)) { "商户不可用" }
         val name = target.getString("name")
         val keyOnly = target.getBoolean("keyOnly")
         require(!keyOnly || action == "FORGET" && confirmed) { "旧商户名称缺失，仅支持确认忘记" }
         when (action) {
             "RECORDS" -> records(db, key, direction, input, target)
+            "SCENE_SAVE", "SCENE_DELETE" -> MerchantScenes.change(db, key, direction, input, action == "SCENE_DELETE")
             "SET" -> {
                 require(path in store.categoryNames(direction)) { "分类不可用，请重新选择" }
                 MerchantChoiceStore.setPreference(db, key, direction, name, path, MerchantChoiceStore.nextSequence(db))
@@ -321,7 +352,7 @@ internal class MerchantKnowledge(private val store: LedgerStore) {
         }
         val data = when {
             action == "RECORDS" -> target
-            keyOnly -> target.put("mode", "FORGET").put("path", "").put("category", "").put("source", "")
+            keyOnly -> target.put("scenes", JSONArray()).put("mode", "FORGET").put("path", "").put("category", "").put("source", "")
             else -> profiles(db, key, direction).getJSONObject(0)
         }
         val result = JSONObject().put("ok", true).put("code", "OK").put("rev", revision(db)).put("data", data)

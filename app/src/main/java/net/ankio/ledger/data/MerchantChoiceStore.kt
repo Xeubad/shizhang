@@ -88,11 +88,12 @@ internal object MerchantChoiceStore {
     }
 
     fun applyChoice(db: SQLiteDatabase, record: LedgerRecord, intent: ChoiceIntent,
-                    request: SaveRequest, changed: Boolean): ChoiceReceipt {
+                    request: SaveRequest, changed: Boolean, categoryOnce: Boolean = false): ChoiceReceipt {
         check(db.inTransaction() && record.state == RecordState.POSTED)
         val direction = requireNotNull(record.bill.direction)
         require(intent.confirmed && intent.key == Key(direction, record.bill.category) && intent.opId == request.opId)
-        val key = if (record.excludesManualMerchant()) null else MerchantNames.key(record.bill.merchant)
+        if (categoryOnce) MerchantKnowledge.promoteLocal(db, record.uid, false)
+        val key = if (categoryOnce || record.excludesManualMerchant()) null else MerchantNames.key(record.bill.merchant)
         val seq = nextSequence(db)
         if (key != null) {
             setPreference(db, key, direction, record.bill.merchant, intent.key.path, seq)

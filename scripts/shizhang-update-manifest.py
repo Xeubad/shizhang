@@ -236,13 +236,13 @@ def resolve_github_asset_path(url):
     return target.path
 
 
-def validate_payload(fields, repository):
+def validate_payload(fields, repository, channel=CHANNEL):
     require(REPO.fullmatch(repository), '发行仓库格式无效')
     for name in INT_FIELDS:
         require(type(fields[name]) is int and 0 < fields[name] < 2**63, f'{name} 须为正整数')
     for name in STRING_FIELDS.intersection(fields):
         require(type(fields[name]) is str, f'{name} 须为字符串')
-    require(fields['schemaVersion'] == 1 and fields['channel'] == CHANNEL and fields['packageName'] == PACKAGE,
+    require(fields['schemaVersion'] == 1 and fields['channel'] == channel and fields['packageName'] == PACKAGE,
             '清单 schema、渠道或包名不匹配')
     version = fields['versionName']
     tag = fields['tag']
@@ -265,9 +265,9 @@ def validate_payload(fields, repository):
     return expires_at
 
 
-def parse_payload(raw, repository):
+def parse_payload(raw, repository, channel=CHANNEL):
     fields = read_json(raw, PAYLOAD_LIMIT, INT_FIELDS | STRING_FIELDS)
-    return fields, validate_payload(fields, repository)
+    return fields, validate_payload(fields, repository, channel)
 
 
 @dataclass(frozen=True)
@@ -286,13 +286,13 @@ class Verified:
         return self
 
 
-def verify(envelope, public_key, crypto, repository, now):
+def verify(envelope, public_key, crypto, repository, now, channel=CHANNEL):
     fields = read_json(envelope, ENVELOPE_LIMIT, {'payload', 'signature'})
     raw = from_base64(fields['payload'])
     signature = from_base64(fields['signature'])
     require(0 < len(raw) <= PAYLOAD_LIMIT, '载荷超出大小限制')
     crypto.verify(public_key, raw, signature)
-    fields, expires_at = parse_payload(raw, repository)
+    fields, expires_at = parse_payload(raw, repository, channel)
     require(now is None or now < expires_at, '清单已过期')
     return Verified(fields, raw, hashlib.sha256(raw).hexdigest())
 
@@ -398,16 +398,16 @@ def inspect_apk(apk, version, version_code, expected_certificate, tools, *, expe
 
 
 def prepare_release(apk, version, version_code, certificate, expected_sha256, tools, sequence, expiry, previous,
-                    repository, now, *, release_notes, resolve_asset_path=None):
+                    repository, now, *, release_notes, resolve_asset_path=None, channel=CHANNEL):
     require(SHA256.fullmatch(expected_sha256), '预期正式 APK SHA-256 须为小写 SHA-256')
     validate_release_notes(release_notes)
     identity = inspect_apk(apk, version, version_code, certificate, tools, expected_sha256=expected_sha256)
     tag = f'v{version}'
-    fields = {'schemaVersion': 1, 'channel': CHANNEL, 'packageName': PACKAGE, 'sequence': sequence,
+    fields = {'schemaVersion': 1, 'channel': channel, 'packageName': PACKAGE, 'sequence': sequence,
               'versionCode': version_code, 'versionName': version, 'tag': tag,
               'assetUrl': release_url_prefix(repository, tag) + Path(apk).name,
               'releaseNotes': release_notes, 'sizeBytes': identity.size, 'sha256': identity.sha256, 'expiresAt': expiry}
-    expires_at = validate_payload(fields, repository)
+    expires_at = validate_payload(fields, repository, channel)
     require(now < expires_at, '签发有效期必须晚于当前 UTC 时间')
     check_release(fields, previous)
     if resolve_asset_path is not None:
@@ -415,7 +415,7 @@ def prepare_release(apk, version, version_code, certificate, expected_sha256, to
     raw = pack_json(fields)
     require(len(raw) <= PAYLOAD_LIMIT, '载荷超出大小限制')
     if 'assetPath' in fields:
-        parse_payload(raw, repository)
+        parse_payload(raw, repository, channel)
         check_release(fields, previous)
     return raw
 

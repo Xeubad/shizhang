@@ -92,6 +92,7 @@ internal class CategoryPlan(
     private fun readUnmapped(db: SQLiteDatabase) {
         val scopes = listOfNotNull(node.key.path, target)
         val fields = listOf("records" to "category", "merchant_profiles" to "category", "merchant_choice" to "path",
+            "merchant_scene" to "path",
             "category_names" to "path", "category_icons" to "path", "category_disabled" to "path",
             "category_order" to "path", "category_child_order" to "parent || '/' || name")
         for ((table, field) in fields) {
@@ -163,6 +164,7 @@ internal class CategoryPlan(
             }
         }
         scan("MERCHANT", "SELECT merchant_key,source,updated_at FROM merchant_profiles WHERE direction=? AND category=? ORDER BY merchant_key")
+        scan("MERCHANT", "SELECT merchant_key,id,keywords FROM merchant_scene WHERE direction=? AND path=? ORDER BY merchant_key,id")
         scan("CHOICE", "SELECT [key],source,seq,mode,forgotThrough FROM merchant_choice WHERE direction=? AND path=? ORDER BY [key]")
         scan("BRAND", """SELECT a.aliasKey,a.brandKey,a.confirmedSeq FROM merchant_alias a JOIN merchant_choice c
             ON c.[key]=a.brandKey AND c.direction=a.direction WHERE c.direction=? AND c.path=? ORDER BY a.aliasKey""")
@@ -226,6 +228,7 @@ internal class CategoryPlan(
                 db.execSQL("$updateCategory WHERE direction=? AND category=?", params)
                 db.execSQL("UPDATE merchant_profiles SET category=? WHERE direction=? AND category=?", params)
                 db.execSQL("UPDATE merchant_choice SET path=? WHERE direction=? AND path=?", params)
+                db.execSQL("UPDATE merchant_scene SET path=? WHERE direction=? AND path=?", params)
             }
         }
         if ("CHOICE" in references || "MERCHANT" in references) MerchantChoiceStore.nextSequence(db)

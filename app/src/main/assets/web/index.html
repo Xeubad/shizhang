@@ -24,6 +24,10 @@
   <link href="shizhang.css" rel="stylesheet"/>
   <link href="panel-themes.css" rel="stylesheet"/>
   <link href="ledger-features.css" rel="stylesheet"/>
+  <link href="merchant-scenes.css" rel="stylesheet"/>
+  <link href="payment-timing.css" rel="stylesheet"/>
+  <link href="lifestyle.css" rel="stylesheet"/>
+  <link href="lifestyle-settings.css" rel="stylesheet"/>
   <script>(function(){try{var t=localStorage.getItem('shizhang.ui.theme');document.documentElement.dataset.uiTheme=/^(shizhang|native|cobalt|pine|obsidian)$/.test(t)?t:'shizhang';}catch(_){document.documentElement.dataset.uiTheme='shizhang';}})();</script>
  </head>
  <body class="native-app">
@@ -243,6 +247,8 @@
      </div>
      <div class="bill-reimbursement-editor" id="bill-reimbursement-editor"><span>报销</span><div class="reimbursement-segment" role="group" aria-label="是否需要报销"><button id="reimbursement-no" type="button" data-reimbursement="false" aria-pressed="true">不需要</button><button id="reimbursement-yes" type="button" data-reimbursement="true" aria-pressed="false">需要报销</button></div></div>
      <div class="bill-labels-editor" id="bill-labels-editor"><span>标签</span><button id="bill-labels-button" type="button"><span id="bill-labels-value">添加标签</span><span aria-hidden="true">›</span></button></div>
+     <section id="payment-timing-detail" aria-label="本笔识别耗时" hidden></section>
+     <button type="button" id="record-life-setting" hidden>调整此分类的画像归属</button>
      <p class="review-reason" hidden="" id="review-reason">
      </p>
      <button id="refund-match" class="refund-match" type="button" hidden="">选择原账单并更新退款</button>
@@ -271,7 +277,9 @@
      <div><h1>我的</h1><div class="subtitle">拾账 · ShiZhang</div></div>
      <button id="settings-help" onclick="settingsHelp()" aria-label="查看记账使用说明"><i class="fa-regular fa-circle-question" aria-hidden="true"></i></button>
     </header>
-    <section class="card payment-settings"><h2>支付自动识别</h2><p>支付成功后，自动记录支出</p><div class="payment-apps"><div class="payment-app"><span class="payment-logo wechat"><svg viewBox="0 0 32 32" aria-hidden="true"><ellipse cx="13" cy="13" rx="10" ry="8" fill="white"></ellipse><path d="M6 18L5 23L11 20" fill="white"></path><ellipse cx="22" cy="21" rx="8" ry="6.5" fill="#c8f5d0"></ellipse><path d="M25 25L29 28L28 23" fill="#c8f5d0"></path><circle cx="9" cy="11" r="1" fill="#28ab50"></circle><circle cx="16" cy="11" r="1" fill="#28ab50"></circle><circle cx="19" cy="20" r="1" fill="#28ab50"></circle><circle cx="25" cy="20" r="1" fill="#28ab50"></circle></svg></span><span>微信</span><button class="switch off" role="switch" aria-checked="false" aria-label="微信支付自动识别" data-payment-app="com.tencent.mm"></button></div><div class="payment-app"><span class="payment-logo payment-alipay">支</span><span>支付宝</span><button class="switch off" role="switch" aria-checked="false" aria-label="支付宝支付自动识别" data-payment-app="com.eg.android.AlipayGphone"></button></div></div><div class="payment-defaults"><label class="payment-default-category">微信默认类别<select data-payment-default-category="com.tencent.mm"><option value="">不设置</option></select></label><label class="payment-default-category">支付宝默认类别<select data-payment-default-category="com.eg.android.AlipayGphone"><option value="">不设置</option></select></label></div><p class="payment-category-note">仅在未识别出具体类别时使用。</p><p class="payment-note" id="automatic-status-label" role="status">ⓘ 首次开启，将引导设置模型与权限</p></section>
+    <section class="card payment-settings"><h2>支付自动识别</h2><p>支付成功后，自动记录支出</p><div class="payment-apps"><div class="payment-app"><span class="payment-logo wechat"><svg viewBox="0 0 32 32" aria-hidden="true"><ellipse cx="13" cy="13" rx="10" ry="8" fill="white"></ellipse><path d="M6 18L5 23L11 20" fill="white"></path><ellipse cx="22" cy="21" rx="8" ry="6.5" fill="#c8f5d0"></ellipse><path d="M25 25L29 28L28 23" fill="#c8f5d0"></path><circle cx="9" cy="11" r="1" fill="#28ab50"></circle><circle cx="16" cy="11" r="1" fill="#28ab50"></circle><circle cx="19" cy="20" r="1" fill="#28ab50"></circle><circle cx="25" cy="20" r="1" fill="#28ab50"></circle></svg></span><span>微信</span><button class="switch off" role="switch" aria-checked="false" aria-label="微信支付自动识别" data-payment-app="com.tencent.mm"></button></div><div class="payment-app"><span class="payment-logo payment-alipay">支</span><span>支付宝</span><button class="switch off" role="switch" aria-checked="false" aria-label="支付宝支付自动识别" data-payment-app="com.eg.android.AlipayGphone"></button></div></div><div class="payment-defaults"><label class="payment-default-category">微信默认类别<select data-payment-default-category="com.tencent.mm"><option value="">不设置</option></select></label><label class="payment-default-category">支付宝默认类别<select data-payment-default-category="com.eg.android.AlipayGphone"><option value="">不设置</option></select></label></div><p class="payment-category-note">仅在未识别出具体类别时使用。</p><p class="payment-note" id="automatic-status-label" role="status">ⓘ 首次开启，将引导设置模型与权限</p>
+     <button id="timing-entry" type="button" onclick="PaymentTiming.open()"><span>识别记录</span><small>支付宝与微信耗时对比　›</small></button>
+    </section>
     <section class="shake">
      <svg aria-label="摇动手机识别消费" class="shake-illustration" fill="none" role="img" viewbox="0 0 150 125">
       <path d="M94 10C119 12 133 31 132 54" stroke="#dce8ff" stroke-linecap="round" stroke-width="5">
@@ -459,12 +467,12 @@
     <section class="card merchant-profiles-card">
      <div class="mp-overview">
       <div class="mp-stats" id="merchant-profiles-stats"></div>
-      <p class="mp-intro">手选默认分类后，同商户同方向优先沿用；恢复自动则按历史判断，仅影响今后识别。</p>
+      <p class="mp-intro">同一商户、同一收支方向，先匹配场景，未命中时沿用默认分类。只影响今后的识别。</p>
      </div>
      <div class="mp-controls">
       <div class="mp-search-wrap">
        <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
-       <input id="merchant-profiles-search" type="search" placeholder="搜索商户名称、分类或品牌" autocomplete="off" aria-label="搜索商户档案"/>
+       <input id="merchant-profiles-search" type="search" placeholder="搜索商户、分类、品牌或关键词" autocomplete="off" aria-label="搜索商户档案"/>
        <button id="merchant-profiles-search-clear" type="button" aria-label="清空搜索" hidden><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
       </div>
       <div class="mp-filters" id="merchant-profiles-filters" role="group" aria-label="筛选商户档案">
@@ -608,7 +616,7 @@
        统计分析
       </h1>
       <div class="subtitle">
-       用数据看见更好的自己
+       看看钱花在哪，生活有什么变化
       </div>
      </div>
      <button type="button" class="assistant-entry" onclick="go('assistant')">
@@ -642,7 +650,7 @@
     </div>
     <div class="stats-page-controls">
      <div class="segmented stats-tabs" role="group" aria-label="统计分栏">
-      <button type="button" data-stats-tab="overview" class="active" aria-controls="stats-overview" aria-pressed="true">概览</button>
+      <button type="button" data-stats-tab="overview" class="active" aria-controls="stats-lifestyle stats-overview" aria-pressed="true">概览</button>
       <button type="button" data-stats-tab="trend" aria-controls="stats-trends" aria-pressed="false">趋势</button>
       <button type="button" data-stats-tab="structure" aria-controls="stats-structure" aria-pressed="false">结构</button>
       <button type="button" data-stats-tab="analysis" aria-controls="stats-insights" aria-pressed="false">分析</button>
@@ -650,6 +658,7 @@
      <button type="button" id="stats-display-settings"><i class="fa-solid fa-sliders" aria-hidden="true"></i> 显示设置</button>
     </div>
     <p id="stats-page-status" role="status" class="stats-page-status" hidden></p>
+    <section id="stats-lifestyle" aria-label="生活画像" hidden></section>
     <div class="segmented" id="stats-type" role="group" aria-label="统计指标">
      <button type="button" class="active" data-type="expense">支出<strong id="stats-expense">—</strong></button>
      <button type="button" data-type="income">收入<strong id="stats-income">—</strong></button>
@@ -870,11 +879,15 @@
    <script src="account-experience.js"></script>
    <script src="record-experience.js"></script>
    <script src="statistics-charts.js"></script>
+   <script src="lifestyle-settings.js"></script>
+   <script src="lifestyle.js"></script>
    <script src="statistics.js"></script>
    <script src="assistant.js"></script>
    <script src="category-manager.js"></script>
    <script src="panel-library.js"></script>
    <script src="ledger-features.js"></script>
+   <script src="merchant-scenes.js"></script>
+   <script src="payment-timing.js"></script>
    <script src="app.js">
   </script>
   <script src="permission.js"></script>

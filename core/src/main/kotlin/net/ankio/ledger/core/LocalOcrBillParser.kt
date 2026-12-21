@@ -93,7 +93,9 @@ object LocalOcrBillParser {
     private val numericMerchant = Regex("[0-9]{8,}|[:：][0-9]{2}")
     private val genericMerchantLabel = Regex("^(?:商品|收单机构|付款方备注|收款方备注|转账单号|商户单号|商戶单号|对方|去看看|推荐|广告)$")
     private val digitWhitespace = Regex("(?<=[0-9])\\s+(?=[0-9])")
-    private val productLabel = Regex("^(?:商品|商品说明|商品名称|交易说明)[：:]?")
+    private val productLabel = Regex("^(?:商品说明|商品名称|交易说明|商品)[：:]?")
+    private val productField = Regex("""^(?:商品说明|商品名称|交易说明|商品)(?=[:：\s]|$)""")
+    private val unrelatedField = Regex("^(?:广告|推荐|为你推荐|猜你喜欢|优惠券|商户单号|订单编号|支付方式|付款方式|交易单号|付款时间|交易时间|收款方|商品推荐|商品费用)")
     private val transportCategory = Regex("ETC|高速|停车|地铁|公交|公共交通|出租|打车|滴滴|加油", RegexOption.IGNORE_CASE)
     private val diningCategory = Regex("餐厅|餐饮|食堂|饭|咖啡|奶茶|外卖|美食|早餐|火锅")
     private val householdCategory = Regex("超市|便利店|百货|日用")
@@ -204,7 +206,10 @@ object LocalOcrBillParser {
                 else if(explicitTime==null) "已识别；页面未显示有效付款时间，使用识别时间"
                 else "已识别，已校验交易信息"
             } else reasons.distinct().joinToString("；"),
-            explicitTime != null, refund)
+            explicitTime != null, refund, sceneClues = labeledValues(clean, productLabel, fieldStart = productField)
+                .map { it.trim().trimStart(':', '：').trim() }
+                .filter { it.isNotEmpty() && !unrelatedField.containsMatchIn(it) && !productField.containsMatchIn(it) }
+                .distinct().take(12).map { it.take(256) })
     }
 
     private fun uniqueLabeledAmount(lines: List<LocalOcrLine>, label: Regex): Long? =
@@ -237,7 +242,10 @@ object LocalOcrBillParser {
     }
 
     /** Labels and values are frequently emitted as separate OCR blocks in arbitrary order. */
-    private fun labeledValues(lines: List<LocalOcrLine>, label: Regex, preserveSpaces: Boolean = false): List<String> = lines.flatMapIndexed { index, line ->
+    private fun labeledValues(lines: List<LocalOcrLine>, label: Regex, preserveSpaces: Boolean = false,
+                              fieldStart: Regex? = null): List<String> = lines.flatMapIndexed { index, line ->
+        // 场景只接受明确字段边界；「商品推荐」等卡片标题不是「商品」的值。
+        if (fieldStart != null && !fieldStart.containsMatchIn(line.text)) return@flatMapIndexed emptyList()
         val compactText = line.text.replace(" ", "")
         val match = label.find(compactText) ?: return@flatMapIndexed emptyList()
         val remainder = if (preserveSpaces) withoutLabel(line.text, match.value.length)

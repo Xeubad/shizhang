@@ -54,6 +54,20 @@ class MigrationAdaptersTest {
         assertTrue(result.entities.any { it.kind == "items" && it.action == "SKIP" })
     }
 
+    @Test fun explicitScenesSurviveWithoutTurningAutomaticCategoryIntoPreference() {
+        val plan = rich { ledger ->
+            ledger.put("merchantChoices", JSONArray())
+            ledger.rows("merchantProfiles").single().put("source", "auto").put("category", "餐饮")
+                .put("scenes", JSONArray().put(JSONObject().put("id", "one").put("path", "交通/打车")
+                    .put("keywords", JSONArray().put("快车"))))
+        }
+        assertTrue(plan.blockers.toString(), plan.canApply)
+        val profile = JSONObject(plan.expected.entries.single { it.key.kind == "merchantProfiles" }.value)
+        assertEquals("", profile.getString("category"))
+        assertEquals("交通/打车", profile.rows("scenes").single().getString("path"))
+        assertFalse(plan.expected.keys.any { it.kind == "merchantChoices" })
+    }
+
     @Test fun legacyPreferenceAndDirectionlessAlias() {
         val plan = syntheticPlan("fullRich")
         assertEquals("SKIP", plan.entities.single { it.kind == "confirmedAliases" }.action)

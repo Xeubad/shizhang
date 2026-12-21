@@ -8,7 +8,7 @@ import net.ankio.ledger.core.Direction
 
 class CategoryIntentTest {
     @Test fun usesChoiceSchema() {
-        assertEquals(28, LedgerStore.DATABASE_VERSION)
+        assertEquals(29, LedgerStore.DATABASE_VERSION)
     }
 
     private val intent = ChoiceIntent("op", "uid", 7, Key(Direction.EXPENSE, "交通"), ChoiceOrigin.RESULT, true)
@@ -17,6 +17,7 @@ class CategoryIntentTest {
         val original = intent.cardRequest(11)
         assertEquals(original, intent.copy().cardRequest(11))
         assertNotEquals(original.payloadHash, intent.cardRequest(12).payloadHash)
+        assertNotEquals(original.payloadHash, intent.cardRequest(11, categoryOnce = true).payloadHash)
         for (other in listOf(intent.copy(recordUid = "another"), intent.copy(expectedRev = 8),
             intent.copy(key = Key(Direction.INCOME, "交通")), intent.copy(key = Key(Direction.EXPENSE, "餐饮")))) {
             assertNotEquals(original.payloadHash, other.cardRequest(11).payloadHash)

@@ -290,7 +290,8 @@ internal object ArchiveManifest {
         for (direction in categories.namesSet()) categories.rows(direction).forEach { it.allow("name parent") }
         rowsAllowed("accounts", "uid name description kind amountCents includedInAssets type")
         rowsAllowed("transfers", "uid fromUid toUid amountCents occurredAt note fromEffect toEffect")
-        rowsAllowed("merchantProfiles", "key direction name category tags note source updatedAt")
+        rowsAllowed("merchantProfiles", "key direction name category tags note source updatedAt scenes")
+        ledger.rows("merchantProfiles").forEach { profile -> profile.rows("scenes").forEach { it.allow("id keywords path") } }
         rowsAllowed("categoryOrder", "direction parent names")
         rowsAllowed("categoryArchive", "direction path selfArchived")
         rowsAllowed("categoryNames", "direction path name")
@@ -379,6 +380,7 @@ internal object ArchiveManifest {
         }
         if (ledger.getInt("version") == 10) {
             require(ledger.rows("merchantProfiles").all { it.get("source") in setOf("user", "auto") && it.integer("updatedAt") >= 0 })
+            require(backup.merchantProfiles.all { profile -> profile.scenes.all { profile.direction to it.path in paths } })
             require(backup.merchantProfiles.all { it.direction to it.category in paths || (it.source == "auto" && it.category.isEmpty()) })
             require(backup.records.all { it.bill.direction == null || it.bill.category.isBlank() ||
                 it.bill.direction to it.bill.category in paths })

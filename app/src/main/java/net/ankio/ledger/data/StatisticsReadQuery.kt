@@ -1,7 +1,13 @@
 package net.ankio.ledger.data
 
+import com.google.gson.Strictness
+import com.google.gson.stream.JsonReader
+import com.google.gson.stream.JsonToken
 import net.ankio.ledger.core.Direction
 import org.json.JSONObject
+import java.io.StringReader
+
+internal val SMALL_EXPENSE_CENTS = 1L..99_999_999L
 
 internal data class StatisticsReadQuery(
     val from: String,
@@ -12,33 +18,62 @@ internal data class StatisticsReadQuery(
     val cursor: Cursor?,
     val expectedRevision: String,
 ) {
+    init {
+        if (drill?.type == "categorySmall") require(direction == Direction.EXPENSE.name)
+    }
+
     data class Cursor(val occurredAt: Long, val id: Long)
+    data class SmallExpense(val category: String, val thresholdCents: Long)
 
     data class Drill(val type: String, val key: String) {
+        val smallExpense: SmallExpense?
+
         init {
             require(key.length <= 8192)
             require(when (type) {
-                "categoryTree", "categoryExact" -> true
+                "categoryTree", "categoryExact", "categorySmall" -> true
                 "merchant", "account" -> key.isNotEmpty()
                 "hour" -> key in (0..23).map(Int::toString)
                 "weekday" -> key in (1..7).map(Int::toString)
                 "amountBand" -> StatisticsAmountBand.entries.any { it.key == key }
                 else -> false
             })
+            smallExpense = if (type == "categorySmall") parseSmallExpense(key) else null
+        }
+
+        // Android 的 JSONArray 接受单引号、尾随内容等宽松语法；这里严格读取 [原路径, 整数分]。
+        private fun parseSmallExpense(key: String): SmallExpense = try {
+            JsonReader(StringReader(key)).use { reader ->
+                reader.strictness = Strictness.STRICT
+                reader.beginArray()
+                require(reader.peek() == JsonToken.STRING)
+                val category = reader.nextString()
+                require(reader.peek() == JsonToken.NUMBER)
+                val threshold = reader.nextString().toLong()
+                require(threshold in SMALL_EXPENSE_CENTS)
+                reader.endArray()
+                require(reader.peek() == JsonToken.END_DOCUMENT)
+                SmallExpense(category, threshold)
+            }
+        } catch (e: Exception) {
+            throw IllegalArgumentException("小额分类条件无效", e)
         }
     }
 
-    fun readVersioned(currentRevision: () -> String, read: () -> JSONObject): JSONObject {
-        val revision = currentRevision()
-        if (expectedRevision != revision) return reset()
-        val page = read()
-        if (currentRevision() != revision) return reset()
-        return page.put("ok", true).put("revision", revision)
-    }
-
-    private fun reset() = JSONObject().put("ok", true).put("reset", true)
+    fun readVersioned(currentRevision: () -> String, read: () -> JSONObject): JSONObject =
+        readVersioned(expectedRevision, currentRevision, read)
 
     companion object {
+        fun readVersioned(expectedRevision: String, currentRevision: () -> String, read: () -> JSONObject): JSONObject {
+            require(expectedRevision.length in 1..32)
+            fun reset() = JSONObject().put("ok", true).put("reset", true)
+            val revision = currentRevision()
+            if (expectedRevision != revision) return reset()
+            val page = read()
+            if (currentRevision() != revision) return reset()
+            return page.put("ok", true).put("revision", revision)
+        }
+
         private const val MAX_SAFE_INTEGER = 9_007_199_254_740_991L
 
         fun parse(input: JSONObject): StatisticsReadQuery {

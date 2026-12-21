@@ -63,8 +63,8 @@ internal fun migrationHistories(
 internal fun readMigrationTarget(context: Context): TargetSnapshot? = runCatching {
     val name = "ledger.db"
     SQLiteDatabase.openDatabase(context.getDatabasePath(name).path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
-        check(db.version in 27..28)
-        if (db.version == 28 || db.migrationQuery("SELECT name FROM sqlite_master WHERE type='table' AND name='migration_pending'") { it.getString(0) }.isNotEmpty()) {
+        check(db.version in 27..LedgerStore.DATABASE_VERSION)
+        if (db.version >= 28 || db.migrationQuery("SELECT name FROM sqlite_master WHERE type='table' AND name='migration_pending'") { it.getString(0) }.isNotEmpty()) {
             check(db.migrationQuery("SELECT singleton FROM migration_pending") { it.getInt(0) }.isEmpty())
         }
         MigrationSnapshot(context, name, db).read()
@@ -207,7 +207,12 @@ internal class MigrationSnapshot(val context: Context, val name: String, val db:
     private fun merchants(data: JSONObject) {
         val profiles = rows("""SELECT merchant_key AS [key],direction,merchant_name AS name,category,tags,note,source,
             updated_at AS updatedAt FROM merchant_profiles ORDER BY direction,merchant_key""")
-        for (profile in profiles) profile.put("tags", JSONArray(BillTags.encode(BillTags.fromStorage(profile.getString("tags")))))
+        val scenes = if (db.version >= 29) MerchantScenes.read(db) else emptyMap()
+        for (profile in profiles) {
+            profile.put("tags", JSONArray(BillTags.encode(BillTags.fromStorage(profile.getString("tags")))))
+            val identity = profile.getString("key") to Direction.valueOf(profile.getString("direction"))
+            scenes[identity]?.let { profile.put("scenes", MerchantScenes.json(it)) }
+        }
         val choices = JSONArray()
         val forgotten = JSONArray()
         for (row in rows("SELECT [key],direction,merchantName AS name,path,mode,source,seq,forgotThrough FROM merchant_choice ORDER BY direction,[key]")) {

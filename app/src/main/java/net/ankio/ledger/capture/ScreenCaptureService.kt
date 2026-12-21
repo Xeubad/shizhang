@@ -46,6 +46,7 @@ open class ScreenCaptureService:AccessibilityService() {
     private class PrivacyBlocked(val userMessage:String="页面暂不可读，请稍后再试"):Exception()
 
     override fun onAccessibilityEvent(event:AccessibilityEvent?) {
+        val receivedAt=SystemClock.elapsedRealtime()
         if(event==null || !ledger.channels.captureEnabled())return
         if(event.eventType==AccessibilityEvent.TYPE_WINDOWS_CHANGED && event.windowChanges and AccessibilityEvent.WINDOWS_CHANGE_REMOVED!=0)
             knownWindows.remove(event.windowId)
@@ -61,7 +62,7 @@ open class ScreenCaptureService:AccessibilityService() {
         if(CapturePrivacy.manualPackageAllowed(eventPackage) &&
             (ledger.channels.autoAllowed(eventPackage!!) || ledger.channels.enabled(ChannelSettings.Channel.OCR)))
             restoreEnabledRuntime("payment_event")
-        paymentMonitor.event(event)
+        paymentMonitor.event(event,receivedAt)
     }
     private fun restoreEnabledRuntime(reason:String) {
         if(current!==this || !ledger.channels.captureEnabled())return
@@ -197,12 +198,7 @@ open class ScreenCaptureService:AccessibilityService() {
     internal fun automaticCaptureAvailable()=!busy.get() && ledger.captureQueue.hasCapacity()
     fun paymentDiagnostics()=paymentMonitor.diagnostics()
         .apply {
-            lastRecognitionTiming?.snapshot()?.let { sample ->
-                val durations=org.json.JSONObject()
-                sample.durationsMs.forEach { (stage,ms) -> durations.put(stage.name,ms) }
-                put("recognitionTiming",org.json.JSONObject().put("state",sample.state.name)
-                    .put("durationsMs",durations).put("endToEndMs",sample.endToEndMs))
-            }
+            lastRecognitionTiming?.snapshot()?.let { put("recognitionTiming",it.toJson()) }
         }
         .put("feedback",banner.diagnostics())
         .put("captureBusy",busy.get()).put("queueSize",ledger.captureQueue.size())

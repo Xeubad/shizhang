@@ -44,6 +44,22 @@ internal class ForkUpdate(private val activity: MainActivity) {
     private val checks by lazy {
         UpdateCheckService(sources, transport, verifier, Instant::now, ::acceptManifest, clock = SystemClock::elapsedRealtime)
     }
+    private val previewChannel by lazy { UpdateChannel(channel.repository, name = PREVIEW_CHANNEL) }
+    private val previewVerifier by lazy { UpdateManifestVerifier(previewChannel, loadPublicKey()) }
+    private val previewChecks by lazy {
+        val previewSources = UpdateSources(::preference, SystemClock::elapsedRealtime, Instant::now)
+        val previewTransport = UpdateHttpTransport(UpdateRoutePolicy(previewChannel), previewSources, SystemClock::elapsedRealtime)
+        UpdateCheckService(previewSources, previewTransport, previewVerifier, Instant::now, ::acceptManifest,
+            clock = SystemClock::elapsedRealtime)
+    }
+    private var previewEnabled: Boolean
+        get() = prefs.getBoolean("preview_enabled", false)
+        set(value) {
+            prefs.edit().putBoolean("preview_enabled", value).apply()
+            job?.cancel()
+            clearInstallOffer()
+        }
+
     private val downloads by lazy {
         UpdateDownload(sources, transport, SystemClock::elapsedRealtime, Instant::now)
     }
@@ -209,6 +225,11 @@ internal class ForkUpdate(private val activity: MainActivity) {
                 isChecked = autoCheckEnabled
                 setOnCheckedChangeListener { _, enabled -> autoCheckEnabled = enabled }
             })
+            content.addView(Switch(activity).apply {
+                text = "接收预览版更新"
+                isChecked = previewEnabled
+                setOnCheckedChangeListener { _, enabled -> previewEnabled = enabled }
+            })
             action("更新线路 · ${preferenceLabel()}") { showRouteSettings() }
         }
     }
@@ -272,8 +293,11 @@ internal class ForkUpdate(private val activity: MainActivity) {
     }
 
     private suspend fun runCheck(allowPrompt: Boolean) = withContext(Dispatchers.IO) {
-        checks.check(BuildConfig.VERSION_CODE.toLong(), enabled = online, allowPrompt = allowPrompt,
-            askAcceleration = { withContext(Dispatchers.Main.immediate) { askAcceleration("GitHub 直连失败") } })
+        val code = BuildConfig.VERSION_CODE.toLong()
+        val stable = checks.check(code, online, allowPrompt) {
+            withContext(Dispatchers.Main.immediate) { askAcceleration("GitHub 直连失败") }
+        }
+        selectUpdate(stable, previewEnabled) { previewChecks.check(code, online, false) }
     }
 
     private fun checkAgain() { check() }
@@ -291,7 +315,7 @@ internal class ForkUpdate(private val activity: MainActivity) {
             activeDownload = progress
             try {
                 val downloaded = withContext(Dispatchers.IO) {
-                    verified.requireCurrent(readCheckpoint(), Instant.now())
+                    verified.requireCurrent(readCheckpoint(release.channelName), Instant.now())
                     val partial = File(directory("update-transfer"), "partial.apk")
                     val identity = "${release.assetUrl}|${release.assetPath}|${release.sizeBytes}|${release.sha256}"
                     downloads.download(release, partial, readPartial(identity),
@@ -464,11 +488,15 @@ internal class ForkUpdate(private val activity: MainActivity) {
         activeDownload?.route?.render()
     }
 
-    private fun readCheckpoint(): UpdateCheckpoint? = synchronized(CHECKPOINT_LOCK) {
-        if (prefs.contains("sequence") || prefs.contains("payload_sha256") || prefs.contains("version_code")) {
-            val sequence = prefs.getLong("sequence", 0)
-            val digest = prefs.getString("payload_sha256", null)
-            val code = prefs.getLong("version_code", 0)
+    private fun readCheckpoint(channelName: String = UPDATE_CHANNEL): UpdateCheckpoint? = synchronized(CHECKPOINT_LOCK) {
+        val prefix = if (channelName == PREVIEW_CHANNEL) {
+            if (!previewEnabled) throw UpdateTrustFailure("预览更新已关闭")
+            "preview_"
+        } else ""
+        if (prefs.contains(prefix + "sequence") || prefs.contains(prefix + "payload_sha256") || prefs.contains(prefix + "version_code")) {
+            val sequence = prefs.getLong(prefix + "sequence", 0)
+            val digest = prefs.getString(prefix + "payload_sha256", null)
+            val code = prefs.getLong(prefix + "version_code", 0)
             if (sequence <= 0 || code <= 0 || digest == null || !Regex("[a-f0-9]{64}").matches(digest)) {
                 throw UpdateTrustFailure("更新防回滚记录损坏")
             }
@@ -477,10 +505,11 @@ internal class ForkUpdate(private val activity: MainActivity) {
     }
 
     private fun acceptManifest(verified: VerifiedUpdate) = synchronized(CHECKPOINT_LOCK) {
-        val previous = readCheckpoint()
+        val previous = readCheckpoint(verified.manifest.channelName)
+        val prefix = if (verified.manifest.channelName == PREVIEW_CHANNEL) "preview_" else ""
         val next = verified.acceptAfter(previous)
-        if (next != previous && !prefs.edit().putLong("sequence", next.sequence)
-                .putString("payload_sha256", next.payloadSha256).putLong("version_code", next.versionCode).commit()) {
+        if (next != previous && !prefs.edit().putLong(prefix + "sequence", next.sequence)
+                .putString(prefix + "payload_sha256", next.payloadSha256).putLong(prefix + "version_code", next.versionCode).commit()) {
             throw UpdateTrustFailure("无法保存更新防回滚记录")
         }
     }
@@ -504,7 +533,7 @@ internal class ForkUpdate(private val activity: MainActivity) {
 
     private suspend fun verifyApk(target: UpdateInstallTarget) {
         if (!online) throw UpdateTrustFailure("此构建未启用在线更新")
-        target.verifyApk(::readCheckpoint, Instant::now, ::installedIdentity, ::archiveIdentity)
+        target.verifyApk({ readCheckpoint(target.release.channelName) }, Instant::now, ::installedIdentity, ::archiveIdentity)
     }
 
     @Suppress("DEPRECATION")
@@ -576,8 +605,14 @@ internal class ForkUpdate(private val activity: MainActivity) {
         job = activity.uiScope.launch {
             try {
                 val target = withContext(Dispatchers.IO) {
-                    pending.restore(File(activity.cacheDir, "updates"), verifier, ::readCheckpoint, Instant::now,
-                        ::installedIdentity, ::archiveIdentity)
+                    val root = File(activity.cacheDir, "updates")
+                    try {
+                        pending.restore(root, verifier, { readCheckpoint() }, Instant::now, ::installedIdentity, ::archiveIdentity)
+                    } catch (failure: UpdateTrustFailure) {
+                        if (!previewEnabled) throw failure
+                        pending.restore(root, previewVerifier, { readCheckpoint(PREVIEW_CHANNEL) }, Instant::now,
+                            ::installedIdentity, ::archiveIdentity)
+                    }
                 }
                 if (!foreground || installPermission.takeIfReturned() !== pending) return@launch
                 ready = target

@@ -450,7 +450,10 @@ private class Planning(
             }
             return
         }
+        // 场景由用户明确保存。即使档案本身是自动补建，也迁移规则，但不把自动分类变成偏好。
+        val explicitScenes = key.kind == "merchantProfiles" && !item?.rows("scenes").isNullOrEmpty()
         val value = when {
+            explicitScenes && item?.optString("source") == "auto" -> canonicalJson(item.put("category", ""))
             account != null -> canonicalJson(mappings.getValue(account))
             key.kind == "histories" -> canonicalJson(source.getJSONObject("histories").getJSONArray(key.uid))
             key.kind == "merchantChoices" && dependent != null -> {
@@ -478,7 +481,7 @@ private class Planning(
         val obsolete = when (key.kind) {
             "merchantChoices" -> forgotten in previous || (cutoff != null && requireNotNull(item).integer("at") <= cutoff)
             "merchantProfiles" -> forgotten in previous || cutoff != null || localChoice ||
-                !requireNotNull(item).optString("source").equals("user", ignoreCase = true) || old != null && old != value
+                (!explicitScenes && !requireNotNull(item).optString("source").equals("user", ignoreCase = true)) || old != null && old != value
             "forgottenThrough" -> old != null || localChoice || cutoff == 0L
             else -> false
         }
@@ -550,10 +553,11 @@ private class Planning(
         val brands = mutableSetOf<Pair<Direction, String>>()
         for ((key, raw) in expected) {
             if (key.kind !in setOf("categoryOrder", "categoryNames", "categoryArchive", "categoryIcons",
-                    "merchantChoices", "confirmedAliases")) continue
+                    "merchantChoices", "merchantProfiles", "confirmedAliases")) continue
             val item = JSONObject(raw)
             val side = Direction.valueOf(item.getString("direction"))
             when (key.kind) {
+                "merchantProfiles" -> require(item.rows("scenes").all { side to it.getString("path") in paths })
                 "confirmedAliases" -> {
                     aliases.add(side to item.getString("alias"))
                     brands.add(side to item.getString("brand"))

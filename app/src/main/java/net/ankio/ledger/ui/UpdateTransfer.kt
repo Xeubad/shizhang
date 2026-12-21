@@ -96,6 +96,13 @@ internal sealed interface UpdateCheck {
     data class Unconfirmed(val reason: String) : UpdateCheck
 }
 
+internal suspend fun selectUpdate(stable: UpdateCheck, previewEnabled: Boolean, preview: suspend () -> UpdateCheck): UpdateCheck {
+    if (!previewEnabled) return stable
+    val candidate = try { preview() } catch (_: IOException) { return stable }
+    if (candidate !is UpdateCheck.Available) return stable
+    return if (stable is UpdateCheck.Available && stable.release.versionCode >= candidate.release.versionCode) stable else candidate
+}
+
 internal class UpdateCheckService(
     private val sources: UpdateSources,
     private val transport: UpdateTransport,

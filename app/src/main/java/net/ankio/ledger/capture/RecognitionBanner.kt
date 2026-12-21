@@ -89,8 +89,9 @@ class RecognitionBanner(private val service:Context) {
                 else showResult(record,token)
                 logDelivery();return@post
             }
+            // 错误、待确认等提示不代表已记账金额上屏。
+            timing?.stop()
             if(onRepair==null && (loading || wasNative) && live.show(display,loading)) {
-                timing?.enter(RecognitionTiming.Stage.NATIVE_ACCEPTED)
                 nativeDelivery=true;delivery="live_update";lastFailure="";lastWindowType=0
                 if(loading) {
                     // ColorOS and other system renderers may promote asynchronously.
@@ -340,7 +341,7 @@ class RecognitionBanner(private val service:Context) {
             val intent = pendingChoice?.takeIf { it.key == node.key } ?: ChoiceIntent(
                 java.util.UUID.randomUUID().toString(), uid, record.revision, node.key, ChoiceOrigin.RESULT, true
             ).also { pendingChoice = it }
-            if (runCatching { store.updateBillCategory(id, intent) }.isFailure) {
+            if (runCatching { store.updateBillCategory(id, intent, categoryOnce = true) }.isFailure) {
                 return@showCategories "更换失败，请重试"
             }
             card.model?.let { card.bind(it.copy(categoryLabel = nodes.displayLabel(node), categoryIcon = node.icon)) }

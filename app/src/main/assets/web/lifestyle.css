@@ -1,0 +1,63 @@
+/* 生活画像在概览首位，明细保留原有的统计口径与入口。 */
+#stats-lifestyle {margin:0 0 20px;min-width:0;--life-joy:#bc764f;--life-growth:#538c9b;--life-essential:#439178}
+#stats-lifestyle,.life-detail {font-variant-numeric:tabular-nums;color:var(--ink);line-height:1.5;overflow-wrap:anywhere}
+#stats-lifestyle button,.life-detail button,#record-life-setting {font:inherit;color:inherit;cursor:pointer;text-align:left;min-height:44px;min-width:0;white-space:normal;overflow-wrap:anywhere}
+#stats-lifestyle button:not(:disabled):active,.life-detail button:active,#record-life-setting:active {opacity:.68}
+#stats-lifestyle i {font-style:normal}
+#stats-lifestyle button:disabled {cursor:default}
+#stats-lifestyle small,.life-detail small {display:block;color:var(--muted);font-size:.76rem;line-height:1.5;font-weight:400}
+#stats-lifestyle .life-heading {display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:0 2px 4px}
+#stats-lifestyle .life-heading h2 {font-size:1.23rem;letter-spacing:.02em;margin:0}
+#stats-lifestyle .life-heading>span {font-size:.71rem;padding:3px 7px;color:var(--muted);border:1px solid var(--line);border-radius:9px}
+#stats-lifestyle .life-heading button {color:var(--accent);font-size:.85rem;margin-left:auto;padding:4px 2px}
+#stats-lifestyle .life-primary {border-radius:20px;background:var(--surface);padding:15px 16px;border:1px solid var(--line)}
+.life-context {font-size:.8rem;color:var(--muted);margin-bottom:14px}
+.life-pair,.life-support,.life-periods {display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+#stats-lifestyle .life-ratio {display:flex;flex-direction:column;align-items:flex-start;justify-content:flex-start;padding:0 10px 0 0;font-size:.85rem}
+#stats-lifestyle .life-ratio+.life-ratio {border-left:1px solid var(--line);border-radius:0;padding:0 0 0 13px}
+.life-ratio>span:first-child {font-size:.93rem;font-weight:600}
+.life-ratio>strong {font-size:clamp(1.55rem,7.2vw,2.12rem);font-weight:700;line-height:1.2;color:var(--accent);margin:10px 0 5px;letter-spacing:-.025em}
+.life-ratio>small:last-child {margin-top:4px}
+#stats-lifestyle .life-layers {display:block;width:100%;padding:18px 0 8px}
+.life-band {display:flex;width:100%;height:9px;border-radius:8px;overflow:hidden;background:var(--line)}
+.life-band i {min-width:0}
+.life-essential {background:var(--life-essential)}
+.life-growth {background:var(--life-growth)}
+.life-joy {background:var(--life-joy)}
+.life-unknown {background:repeating-linear-gradient(135deg,var(--line) 0 3px,var(--muted) 3px 4px)}
+.life-excluded {background:var(--line)}
+.life-legend {display:flex;flex-wrap:wrap;gap:4px 12px;margin-top:8px;font-size:.75rem}
+.life-legend i {display:inline-block;width:8px;height:8px;margin-right:4px;border-radius:2px}
+#stats-lifestyle .life-missing {display:block;width:100%;padding:8px 0;font-size:.8rem;color:var(--accent)}
+.life-change {padding:18px 4px;font-size:.88rem}
+.life-change>p {font-size:1.16rem;font-weight:650;line-height:1.45;margin:5px 0 2px}
+.life-change>span {color:var(--muted)}
+.life-periods {gap:8px;margin:9px 0 6px}
+#stats-lifestyle .life-periods button {padding:7px 9px;color:var(--accent);background:var(--soft);font-size:.81rem;border-radius:12px}
+#stats-lifestyle .life-periods button:disabled {color:var(--muted)}
+.life-support {gap:10px}
+#stats-lifestyle .life-support button {display:flex;flex-direction:column;align-items:flex-start;justify-content:flex-start;background:var(--surface);border:1px solid var(--line);border-radius:17px;padding:13px;font-size:.84rem}
+.life-support b {font-size:.94rem}
+.life-support strong,.life-runway strong {display:block;margin:9px 0 4px;font-size:1.24rem;letter-spacing:-.02em}
+.life-detail {font-size:.9rem}
+.life-detail p {color:var(--muted);margin:6px 0 13px}
+.life-detail h3 {font-size:1rem;margin:18px 0 4px}
+.life-detail .life-list-row,.life-detail .life-month {display:flex;align-items:center;justify-content:space-between;gap:8px;border-top:1px solid var(--line);padding:7px 0}
+.life-list-row>button:first-child {display:flex;justify-content:space-between;align-items:center;gap:6px;flex:1;padding:0}
+.life-list-row>button:first-child span {min-width:0}
+.life-list-row>button:first-child b {text-align:right;max-width:56%}
+.life-detail [data-life-edit],.life-detail .life-config,#record-life-setting {font-size:.84rem;color:var(--accent);padding:8px 4px}
+.life-detail .life-config {margin-top:12px;background:var(--soft);width:100%;text-align:center;border-radius:12px}
+.life-runway {padding:12px 14px;background:var(--soft);border-radius:16px;margin-bottom:12px}
+.life-runway strong {margin-top:0}
+#record-life-setting {order:4;flex:none;margin:0 0 12px;text-align:center}
+#record-life-setting[hidden] {display:none!important}
+#stats .stats-page-controls {grid-template-columns:minmax(0,1fr) auto;align-items:center}
+#stats #stats-display-settings {padding:8px;font-size:.8rem}
+#stats .stats-tabs button {font-size:.86rem}
+.large-text #stats .stats-page-controls,.large-text .life-support,.large-text .life-pair,.large-text .life-periods {grid-template-columns:1fr}
+.large-text #stats-lifestyle .life-ratio+.life-ratio {border:0;border-top:1px solid var(--line);padding:12px 0 0;margin-top:12px}
+@media (max-width:360px){
+ #stats .stats-page-controls,.life-support,.life-periods {grid-template-columns:1fr}
+ #stats-lifestyle .life-primary {padding:12px}
+}

@@ -98,7 +98,8 @@ class AssistantReportUiTest {
             vision.save(false, false, "custom", url, "vision-test", 0,
                 if (wroteSyntheticKey) "synthetic-test-key" else null)
             assistant.settings.save(true, true, "assistant-test", url, summaryConsent = true)
-            assertTrue(assistant.ask(sessionId, "缺少本次确认") != null)
+            // 授权后单击发送，原生仍不能接受缺少服务、问题和历史快照的旧调用。
+            assertTrue(assistant.ask(sessionId, "缺少发送快照") != null)
             assertTrue(requests.isEmpty())
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 val web = WebUiProbe(scenario)
@@ -107,13 +108,11 @@ class AssistantReportUiTest {
                 web.await("!document.getElementById('asst-question').disabled")
                 // 走用户的输入和发送入口，让报告经过正常的保存与轮询链路。
                 web.run("document.getElementById('asst-question').value='这个月花多了吗';document.getElementById('asst-send').click()")
-                web.run("document.getElementById('asst-decline').click()")
-                assertTrue(requests.isEmpty())
-                web.run("document.getElementById('asst-send').click()")
-                web.run("document.getElementById('asst-confirm').click()")
                 web.await("document.querySelector('.asst-report') && !document.getElementById('asst-question').disabled", 20_000)
                 val logText = web.text("document.getElementById('asst-log').textContent")
-                assertTrue(logText, logText.contains("本地统计"))
+                assertTrue(logText, logText.contains("较前三个月同期月均增加"))
+                assertTrue(web.text("document.querySelector('.asst-answer .asst-note').textContent").isNotBlank())
+                assertEquals("", web.text("document.getElementById('asst-question').value"))
                 assertFalse(logText, logText.contains("[[cards:"))
                 val answerOrder = web.value("(() => { const turn=document.querySelector('.asst-turn:last-child'); const answer=turn.querySelector('.asst-answer'); const note=answer.querySelector('.asst-note'); const report=answer.querySelector('.asst-report'); return Boolean(note && report && (note.compareDocumentPosition(report) & Node.DOCUMENT_POSITION_FOLLOWING)) })()")
                 assertEquals("说明顺序状态：$answerOrder", "true", answerOrder)
@@ -135,8 +134,10 @@ class AssistantReportUiTest {
                 seed(month, 2000, "餐饮/外卖", "后补合成账单")
                 web.run("closeSheet(false);document.querySelector('.asst-report-open').click()")
                 web.await("document.querySelectorAll('[data-category-record]').length===4")
-                val summaryText = web.text("document.querySelector('.sheet-copy').textContent")
+                val summaryText = web.text("document.querySelector('#sheet-content .sheet-copy').textContent")
                 assertTrue(summaryText, summaryText.contains("4 笔 · ¥ 730"))
+                web.await("document.querySelector('#sheet-content .asst-report-update')?.textContent.includes('账本已更新')")
+                assertEquals("¥710.00", web.text("document.querySelector('.asst-report-total strong').textContent"))
                 val headingVisible = web.value("(() => { const e=document.querySelector('#sheet-title'); const r=e.getBoundingClientRect(); return r.height>0 && r.top>=0 && r.bottom<=innerHeight && getComputedStyle(e).visibility==='visible' })()")
                 val headingMetrics = web.text("""(() => { const e=document.querySelector('#sheet-title'); const r=e.getBoundingClientRect(); return JSON.stringify({rect:[r.x,r.y,r.width,r.height],visibility:getComputedStyle(e).visibility,display:getComputedStyle(e).display,open:document.querySelector('#sheet').open,classes:document.querySelector('#sheet').className}) })()""")
                 assertTrue("heading=$headingMetrics", headingVisible == "true")
@@ -163,7 +164,6 @@ class AssistantReportUiTest {
 
                 // 未带选卡标记的最终回答仍显示文字，但不应继承上一轮的报告卡。
                 web.run("document.getElementById('asst-question').value='补充说明';document.getElementById('asst-send').click()")
-                web.run("document.getElementById('asst-confirm').click()")
                 web.await("document.querySelectorAll('.asst-turn').length===2 && " +
                     "!document.getElementById('asst-question').disabled && " +
                     "document.getElementById('asst-log').textContent.includes('本月账目已核对，暂不生成图表。')", 20_000)
@@ -185,25 +185,34 @@ class AssistantReportUiTest {
                     }
                 }
                 web.run("closeSheet(false);document.getElementById('asst-question').value='再查一次';document.getElementById('asst-send').click()")
-                web.run("document.getElementById('asst-confirm').click()")
-                assertTrue("第二轮应进入可控传输", entered.await(10, TimeUnit.SECONDS))
+                assertTrue("第三轮应进入可控传输", entered.await(10, TimeUnit.SECONDS))
+                web.run("go('ledger')")
+                web.await("page === 'ledger'")
+                assertEquals(sessionId, assistant.runningSession)
+                web.run("go('assistant')")
+                web.await("!document.getElementById('asst-stop').hidden && document.getElementById('asst-question').disabled")
                 web.run("document.getElementById('asst-stop').click()")
                 assertTrue("停止应取消传输", cancelled.await(10, TimeUnit.SECONDS))
                 web.await("!document.getElementById('asst-question').disabled && " +
                     "document.getElementById('asst-log').textContent.includes('本轮已停止')")
                 assertEquals("¥710.00", web.text("document.querySelector('.asst-report-total strong').textContent"))
+                assertEquals("interrupted", assistant.sessions.load(sessionId)!!.getJSONArray("turns").getJSONObject(2).getString("state"))
+                assertEquals("true", web.value("JSON.parse(LedgerNative.assistantSnapshot()).progress == null && !document.querySelector('.asst-progress')"))
                 // 模拟服务端在版本变化后才返回，旧回答不得成为可追问的历史。
                 assistant.transport = object : AssistantTransport {
                     override suspend fun complete(url: String, apiKey: String, body: JSONObject): JSONObject {
+                        requests += JSONObject(body.toString())
                         app.changed()
                         return JSONObject().put("choices", JSONArray().put(JSONObject().put("message",
                             JSONObject().put("content", "迟到的旧结论"))))
                     }
                 }
                 web.run("document.getElementById('asst-question').value='核对版本';document.getElementById('asst-send').click()")
-                web.run("document.getElementById('asst-confirm').click()")
                 web.await("document.querySelectorAll('.asst-turn').length===4 && !document.getElementById('asst-question').disabled")
+                assertTrue(requests.last().toString().contains("核对版本"))
+                assertFalse(requests.last().toString().contains("再查一次"))
                 assertFalse(web.text("document.getElementById('asst-log').textContent").contains("迟到的旧结论"))
+                assertEquals("true", web.value("JSON.parse(LedgerNative.assistantSnapshot()).progress == null && !document.querySelector('.asst-progress')"))
                 assertEquals("interrupted", assistant.sessions.load(sessionId)!!.getJSONArray("turns").getJSONObject(3).getString("state"))
             }
         } finally {
@@ -252,7 +261,7 @@ class AssistantReportUiTest {
 
         try {
             // 前三个月合计 4 分，本期 1 分：月均 1.33 分，差额取整为 0，但实际下降 25%。
-            for ((offset, amount) in listOf(3L to 1L, 2L to 1L, 1L to 2L)) seed(month.minusMonths(offset).plusDays(1), amount)
+            for ((offset, amount) in listOf(3L to 1L, 2L to 1L, 1L to 2L)) seed(month.minusMonths(offset), amount)
             seed(month, 1)
             val requests = mutableListOf<JSONObject>()
             assistant.transport = object : AssistantTransport {
@@ -275,7 +284,6 @@ class AssistantReportUiTest {
                 web.run("go('assistant')")
                 web.await("!document.getElementById('asst-question').disabled")
                 web.run("document.getElementById('asst-question').value='这个月花多了吗';document.getElementById('asst-send').click()")
-                web.run("document.getElementById('asst-confirm').click()")
                 web.await("document.querySelector('.asst-report') && !document.getElementById('asst-question').disabled", 20_000)
                 val compare = web.text("document.querySelector('.asst-report-compare').textContent")
                 assertTrue(compare, compare.contains("减少"))
@@ -314,7 +322,7 @@ class AssistantReportUiTest {
         val tag = "归纳验收${System.nanoTime().toString().takeLast(8)}"
 
         fun seed(amount: Long, merchant: String) {
-            val at = month.plusDays(2).atTime(1, 0).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+            val at = month.atTime(1, 0).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
             ids += app.store.saveEdited(
                 LedgerRecord(
                     capture = Capture(Source.MANUAL, "report-ui-test", "", at),
@@ -364,7 +372,6 @@ class AssistantReportUiTest {
                 web.run("go('assistant')")
                 web.await("!document.getElementById('asst-question').disabled")
                 web.run("document.getElementById('asst-question').value='这个月我吃了什么';document.getElementById('asst-send').click()")
-                web.run("document.getElementById('asst-confirm').click()")
                 web.await("document.getElementById('asst-log').textContent.includes('主要花在') && " +
                     "!document.getElementById('asst-question').disabled", 20_000)
                 val text = web.text("document.getElementById('asst-log').textContent")

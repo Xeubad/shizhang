@@ -180,6 +180,7 @@ class LedgerWebBridge(private val activity: MainActivity) {
                 app.assistant.settings.clearConsent()
             }
         }
+        app.assistant.cancel()
         // 能力开关单独保存，旧版本页面不带该字段时保持原值。
         if (input.has("visionEnabled")) {
             app.visionSettings.setVisionCapabilityEnabled(input.optBoolean("visionEnabled", true))
@@ -248,6 +249,7 @@ class LedgerWebBridge(private val activity: MainActivity) {
     @JavascriptInterface
     fun clearVisionApiKey(): String = try {
         app.visionSettings.clearApiKey()
+        app.assistant.cancel()
         app.changed()
         JSONObject().put("ok", true).toString()
     } catch (error: Exception) {
@@ -1539,6 +1541,8 @@ class LedgerWebBridge(private val activity: MainActivity) {
         put("apiKeyBroken", service.hasApiKey && apiKey == null)
         put("allowed", app.assistant.settings.allows(config, service.baseUrl, apiKey))
         put("runningSession", app.assistant.runningSession ?: JSONObject.NULL)
+        put("historyLimit", net.ankio.ledger.assistant.MAX_HISTORY_TURNS)
+        put("progress", app.assistant.progressSnapshot() ?: JSONObject.NULL)
         put("testing", app.assistantTesting)
         put("testResult", app.assistantTestResult)
         put("sessions", org.json.JSONArray(app.assistant.sessions.sessions()))
@@ -1564,8 +1568,10 @@ class LedgerWebBridge(private val activity: MainActivity) {
     fun assistantReportRecords(detail: String, grouped: Boolean, category: String, beforeAt: Long, beforeId: Long): String = try {
         checkInput(detail.length <= 8192 && category.length <= 1024, "报告筛选无效")
         app.assistant.reportRecords(JSONObject(detail), category.takeIf { grouped }, beforeAt, beforeId).toString()
-    } catch (_: Exception) {
-        failure("明细读取失败，请重试").toString()
+    } catch (error: Exception) {
+        if (error is IllegalArgumentException && error.message == "账本已更新，请重新分析") {
+            failure("账本已更新，请重新分析").put("stale", true).toString()
+        } else failure("明细读取失败，请重试").toString()
     }
 
     private data class StatisticsAnalysis(val id: String, val revision: String)

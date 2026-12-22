@@ -15,14 +15,16 @@ import java.time.temporal.TemporalAdjusters
 import kotlin.math.roundToLong
 
 /**
- * 助手专用的只读查账服务：五个工具共用一套统计口径，精确数字只落在 [JSONObject] 卡片里，
- * 交给模型的只有 [status]。所有参数都先校验再拼进参数化 SQL，不接受任意表达式。
+ * 助手各只读工具共用一套筛选和统计口径，卡片保留在本机。出站摘要由独立白名单构造。
  */
 class AssistantQueryService(
     private val store: LedgerStore,
     private val zone: ZoneId = ZoneId.systemDefault(),
     private val today: () -> LocalDate = { LocalDate.now(zone) },
 ) {
+
+    internal var budgetSnapshot: () -> JSONObject = { JSONObject() }
+    private val insights = AssistantInsights(this, store, zone, today)
 
     /** 解析后的筛选条件；只在本地流转，不进入任何出站内容。 */
     internal data class Filters(
@@ -42,6 +44,9 @@ class AssistantQueryService(
         val reviewOnly: Boolean = false,
         /** 排除词：在商户、分类或备注中出现即排除。 */
         val exclude: List<String> = emptyList(),
+        val excludedCategory: String? = null,
+        // 只用于打开候选行时本机重算得到的明细，禁止从工具或持久化条件读入。
+        val candidateIds: List<Long> = emptyList(),
     ) {
         fun labels(): JSONArray = JSONArray().apply {
             put(JSONObject().put("label", "日期").put("value", "$from 至 $through"))
@@ -61,6 +66,7 @@ class AssistantQueryService(
             if (tags.isNotEmpty()) put(JSONObject().put("label", "标签").put("value", tags.joinToString("、")))
             if (reimbursement.isNotEmpty()) put(JSONObject().put("label", "报销").put("value", if (reimbursement == "required") "需要报销" else "不需要报销"))
             if (exclude.isNotEmpty()) put(JSONObject().put("label", "排除").put("value", exclude.joinToString("、")))
+            excludedCategory?.let { put(JSONObject().put("label", "排除分类").put("value", it)) }
             if (reviewOnly) put(JSONObject().put("label", "范围").put("value", "待确认账单"))
         }
     }
@@ -73,9 +79,16 @@ class AssistantQueryService(
             "ledger_compare" -> compare(arguments, previous, selection)
             "ledger_trend" -> trend(arguments, previous, selection)
             "ledger_list" -> list(arguments, previous, selection)
+            "ledger_insight" -> {
+                insights.validate(arguments, ARG_KEYS)
+                val filter = filters(arguments, previous, selection)
+                insights.execute(arguments, filter, previous)
+            }
             // 写入类或未知工具一律拒绝，账本保持只读。
             else -> status("unsupported").put("message", "只能查询账单，不能修改账本")
         }
+    } catch (cancelled: java.util.concurrent.CancellationException) {
+        throw cancelled
     } catch (choice: AssistantChoiceException) {
         // 商户/账户有多个匹配：把候选交给页面做澄清卡，不猜一个继续查。
         status("needs_clarification")
@@ -93,7 +106,6 @@ class AssistantQueryService(
         val metric = args.optString("metric", "both").takeIf { it in setOf("amount", "count", "both") }
             ?: throw IllegalArgumentException("指标只能是金额、笔数或两者")
         val totals = totals(f)
-        if (totals.expenseCount + totals.incomeCount == 0) return noMatch(f)
         val card = JSONObject().put("kind", "summary").put("from", f.from.toString()).put("through", f.through.toString())
             .put("filters", f.labels()).put("metric", metric)
             .put("calculatedAt", System.currentTimeMillis())
@@ -101,6 +113,11 @@ class AssistantQueryService(
                 .put("balance", totals.income - totals.expense)
                 .put("incomeCount", totals.incomeCount).put("expenseCount", totals.expenseCount))
             .put("detail", detailArgs(f))
+        if (totals.expenseCount + totals.incomeCount == 0) {
+            // 空结果仍回 no_match，零值仅供本机说明筛选范围，不能覆盖追问条件。
+            val hint = if (f.from == f.through && f.from == today()) "也可以看看昨天。" else ""
+            return noMatch(f).put("emptySummary", card).put("message", "没有符合条件的账单，合计 0 元。$hint")
+        }
         return ok(f, card)
     }
 
@@ -312,9 +329,11 @@ class AssistantQueryService(
         val sort = args.optString("sort", "latest")
         if (sort !in setOf("latest", "amount")) throw IllegalArgumentException("排序只能是最近或金额")
         val limit = args.optInt("limit", 20).also { if (it !in 1..20) throw IllegalArgumentException("条数需在 1 到 20 之间") }
-        val rows = records(f, sort, limit)
+        val rows = records(f, sort, limit + 1)
         if (rows.length() == 0) return noMatch(f)
-        val card = JSONObject().put("kind", "list").put("sort", sort)
+        val hasMore = rows.length() > limit
+        if (hasMore) rows.remove(limit)
+        val card = JSONObject().put("kind", "list").put("sort", sort).put("hasMore", hasMore)
             .put("from", f.from.toString()).put("through", f.through.toString())
             .put("filters", f.labels()).put("calculatedAt", System.currentTimeMillis())
             .put("rows", rows).put("detail", detailArgs(f))
@@ -380,6 +399,7 @@ class AssistantQueryService(
             accountUid = account?.first, accountName = account?.second,
             amountMin = min, amountMax = max, tags = tags,
             reimbursement = reimbursement, reviewOnly = reviewOnly, exclude = exclude,
+            excludedCategory = merged.optString("excludedCategory").takeIf { it.isNotBlank() && !merged.isNull("excludedCategory") },
         )
     }
 
@@ -440,7 +460,7 @@ class AssistantQueryService(
     }
 
     /** 对比基期：进行中的周期取等长前段，已结束的自然周期取完整上一周期。 */
-    private fun basePeriod(args: JSONObject, f: Filters): Pair<LocalDate, LocalDate> {
+    internal fun basePeriod(args: JSONObject, f: Filters): Pair<LocalDate, LocalDate> {
         val baseFrom = args.optString("baseFrom").trim()
         val baseThrough = args.optString("baseThrough").trim()
         if (baseFrom.isNotEmpty() || baseThrough.isNotEmpty()) {
@@ -541,9 +561,9 @@ class AssistantQueryService(
 
     // ---- 统计查询（与统计页同一口径） ----
 
-    private data class Totals(val income: Long, val expense: Long, val incomeCount: Int, val expenseCount: Int)
+    internal data class Totals(val income: Long, val expense: Long, val incomeCount: Int, val expenseCount: Int)
 
-    private fun where(f: Filters): Pair<String, List<String>> {
+    internal fun where(f: Filters): Pair<String, List<String>> {
         val amount = ReimbursementStore.statisticalAmountSql()
         val clauses = mutableListOf<String>()
         val args = mutableListOf<String>()
@@ -554,11 +574,10 @@ class AssistantQueryService(
         } else {
             clauses += "r.state='POSTED' AND (r.direction='EXPENSE' OR (r.direction='INCOME' AND $amount>0))"
             clauses += "NOT EXISTS(SELECT 1 FROM record_deletions d WHERE d.record_id=r.id)"
-            clauses += when (f.reimbursement) {
-                "required" -> "r.requires_reimbursement=1"
-                "notRequired" -> "r.requires_reimbursement=0"
-                else -> "1=1"
-            }
+        }
+        when (f.reimbursement) {
+            "required" -> clauses += "r.requires_reimbursement=1"
+            "notRequired" -> clauses += "r.requires_reimbursement=0"
         }
         clauses += "r.occurred_at>=? AND r.occurred_at<?"
         args += startMillis(f.from).toString()
@@ -570,6 +589,11 @@ class AssistantQueryService(
         f.category?.let {
             clauses += CategoryCatalog.matchesSql("r.category")
             args += it; args += it; args += it
+        }
+        f.excludedCategory?.let { clauses += "$CATEGORY_GROUP<>?"; args += it }
+        if (f.candidateIds.isNotEmpty()) {
+            clauses += "r.id IN (${f.candidateIds.joinToString { "?" }})"
+            args += f.candidateIds.map { it.toString() }
         }
         f.merchant?.let { clauses += "r.merchant=?"; args += it }
         f.keyword?.let {
@@ -593,7 +617,7 @@ class AssistantQueryService(
         return clauses.joinToString(" AND ") to args
     }
 
-    private fun totals(f: Filters): Totals {
+    internal fun totals(f: Filters): Totals {
         val amount = ReimbursementStore.statisticalAmountSql()
         val (condition, args) = where(f)
         var income = 0L; var expense = 0L; var incomeCount = 0; var expenseCount = 0
@@ -620,6 +644,7 @@ class AssistantQueryService(
             args.toTypedArray(),
         ).use { c ->
             while ((limit == null || rows.length() < limit) && c.moveToNext()) {
+                if (Thread.currentThread().isInterrupted) throw java.util.concurrent.CancellationException("已停止查询")
                 val name = c.getString(0)
                 if (by == "merchant" && !isTrustedMerchant(name)) continue
                 rows.put(JSONObject().put("name", name).put("amount", c.getLong(1)).put("count", c.getInt(2)))
@@ -672,11 +697,16 @@ class AssistantQueryService(
         fun words(key: String) = detail.getJSONArray(key).let { array ->
             (0 until array.length()).map { array.getString(it) }
         }
-        val f = Filters(from, through, direction,
+        val saved = Filters(from, through, direction,
             category = text("category"), merchant = text("merchant"), keyword = text("keyword"),
             accountUid = text("accountUid"), amountMin = text("amountMin")?.let(::money),
             amountMax = text("amountMax")?.let(::money), tags = words("tags"),
-            reimbursement = detail.getString("reimbursement"), exclude = words("exclude"))
+            reimbursement = detail.getString("reimbursement"), exclude = words("exclude"),
+            excludedCategory = text("excludedCategory"))
+        val f = if (detail.has("candidateKind")) {
+            require(category == null && direction == "EXPENSE")
+            insights.resolveCandidate(saved, detail)
+        } else saved
         val limit = 50
         val (condition, filterArgs) = where(f)
         val groupCondition = if (category == null) "" else " AND $CATEGORY_GROUP=?"
@@ -739,14 +769,14 @@ class AssistantQueryService(
         return rows
     }
 
-    private fun detailArgs(f: Filters): JSONObject = JSONObject()
+    internal fun detailArgs(f: Filters): JSONObject = JSONObject()
         .put("from", f.from.toString()).put("through", f.through.toString())
         .put("direction", f.direction).put("category", f.category ?: JSONObject.NULL)
         .put("merchant", f.merchant ?: JSONObject.NULL).put("keyword", f.keyword ?: JSONObject.NULL)
         .put("accountUid", f.accountUid ?: JSONObject.NULL)
         .put("amountMin", f.amountMin ?: JSONObject.NULL).put("amountMax", f.amountMax ?: JSONObject.NULL)
         .put("tags", JSONArray(f.tags)).put("reimbursement", f.reimbursement)
-        .put("exclude", JSONArray(f.exclude))
+        .put("exclude", JSONArray(f.exclude)).put("excludedCategory", f.excludedCategory)
         .put("state", if (f.reviewOnly) "review" else "posted")
         // 下一轮追问的继承源：只含用户可见条件，不含内部标识。
         .put("carry", JSONObject()
@@ -757,7 +787,7 @@ class AssistantQueryService(
             .put("amountMin", f.amountMin ?: JSONObject.NULL)
             .put("amountMax", f.amountMax ?: JSONObject.NULL)
             .put("tags", JSONArray(f.tags)).put("reimbursement", f.reimbursement)
-            .put("exclude", JSONArray(f.exclude))
+            .put("exclude", JSONArray(f.exclude)).put("excludedCategory", f.excludedCategory)
             .put("state", if (f.reviewOnly) "review" else ""))
 
     private fun queryJson(f: Filters) = JSONObject().put("from", f.from.toString()).put("through", f.through.toString())
@@ -805,7 +835,17 @@ class AssistantQueryService(
     }.also { if (it < 0) throw IllegalArgumentException("金额不能为负") }
 
     private companion object {
-        val CATEGORY_GROUP = "substr(r.category,1,instr(r.category||'/','/')-1)"
+        // 含斜杠的内置一级（会员/通讯）不能按首个斜杠截断。
+        val CATEGORY_GROUP = buildString {
+            append("CASE ")
+            for (direction in net.ankio.ledger.core.Direction.entries) {
+                for (name in CategoryCatalog.topLevelNames(direction).filter { '/' in it }) {
+                    val literal = "'${name.replace("'", "''")}'"
+                    append("WHEN r.direction='${direction.name}' AND ${CategoryCatalog.matchesSql("r.category", literal)} THEN $literal ")
+                }
+            }
+            append("ELSE substr(r.category,1,instr(r.category||'/','/')-1) END")
+        }
         val DATE = Regex("\\d{4}-\\d{2}-\\d{2}")
         val MONTH_DAY = Regex("\\d{2}-\\d{2}")
         // 趋势图最多 60 个桶（约 5 年按月或 14 个月按周），再长就不适合在一屏里看。

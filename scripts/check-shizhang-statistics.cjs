@@ -224,10 +224,12 @@ async function check(browser) {
   await click('#asst-history-close');
   await page.fill('#asst-question', '查今天');
   await click('#asst-send');
-  assert.deepEqual(await page.evaluate(() => LedgerNative.asks), []);
-  await click('#asst-confirm');
-  const [[approval, question]] = await page.evaluate(() => LedgerNative.asks);
-  assert.deepEqual([JSON.parse(approval).sessionId, question], ['ordinary', '查今天']);
+  const sends = await page.evaluate(() => LedgerNative.asks);
+  assert.equal(sends.length, 1);
+  const [[approval, question]] = sends;
+  assert.equal(question, '查今天');
+  assert.deepEqual(JSON.parse(approval), {sessionId: 'ordinary', question, history: [], consent: true,
+    model: 'fake-model', baseUrl: 'https://fake.invalid/v1'});
   assert.deepEqual(errors, []);
 }
 

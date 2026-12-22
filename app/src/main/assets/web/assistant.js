@@ -1,4 +1,4 @@
-/* 账本助手页面：结果卡与逐笔明细只在本地渲染，原生层只把受控状态发给模型。 */
+/* 账本助手页面：明细与分析卡留在本机，模型只接收原生层核准的问题、状态和统计摘要。 */
 const AssistantScreen = (() => {
   const bridge = window.LedgerNative;
   let snapshot = null;
@@ -7,6 +7,10 @@ const AssistantScreen = (() => {
   let poller = null;
   let pollDeadline = 0;
   let busy = false;
+  let progress = null;
+  const insightQuestions = {only: '只看这个分类', exclude: '排除这项再算'};
+  const stages = {querying: '查询账单', comparing: '对比收支', checking: '核对记录', composing: '整理说明'};
+  const historyStatuses = new Set(['ok', 'no_match', 'needs_clarification', 'invalid_filter', 'unsupported', 'unavailable']);
   // 已渲染过的轮数：轮询会重建整段 HTML，只有新增的轮次才播入场动画，避免反复闪烁。
   let renderedTurns = 0;
   // 用户手动切换后，轮询重建 HTML 时保留展开状态。
@@ -351,21 +355,21 @@ const AssistantScreen = (() => {
     session = currentId ? readSession(currentId) : null;
     draw();
     // 内容高度在首帧后才稳定，补一次滚动，确保打开就停在最新一轮。
-    scrollBottom();
-    requestAnimationFrame(scrollBottom);
-    setTimeout(scrollBottom, 120);
+    scrollLatest();
+    requestAnimationFrame(scrollLatest);
+    setTimeout(scrollLatest, 120);
     startPolling();
   }
 
   function close() {
-    if (el('asst-confirm')) closeSheet(false);
+    progress = null;
     if (page !== 'stats') clearStatistics();
     stopPolling();
   }
 
   function startPolling() {
     stopPolling();
-    // 运行中加密到 300ms 才能看到逐字出现；空闲时回落，减少无谓读取。
+    // 运行时复用同一次轮询读取进度和回复。
     const tick = () => {
       if (typeof page !== 'undefined' && page !== 'assistant') {
         stopPolling();
@@ -380,8 +384,7 @@ const AssistantScreen = (() => {
         drawList();
         drawLog();
         drawComposer();
-        // 新内容到达时跟到底部，不打断用户上翻查看历史的手势。
-        if (running || before) scrollBottom();
+        scrollLatest();
       }
       if (!running && Date.now() > pollDeadline) {
         poller = null;
@@ -450,10 +453,36 @@ const AssistantScreen = (() => {
     });
   }
 
+  function updateProgress(turns) {
+    const event = snapshot?.progress;
+    const index = turns.length - 1;
+    if (!busy || !event || snapshot.runningSession !== currentId || session?.id !== currentId || turns[index]?.state !== 'running') {
+      progress = null;
+      return;
+    }
+    if (progress?.sessionId !== currentId || progress.turnIndex !== index) progress = null;
+    if (event.sessionId !== currentId || event.turnIndex !== index || !Number.isSafeInteger(event.seq) ||
+        event.seq <= (progress?.seq ?? -1) || !Object.keys(stages).includes(event.stage)) return;
+    progress = event;
+  }
+
+  function renderProgress() {
+    const {stage, completed, unavailable} = progress;
+    // 仅渲染固定文案。同一阶段缺数据时优先显示缺失提示，不能同时打勾。
+    const steps = Object.keys(stages).map(key => {
+      if (key === stage) return '';
+      if (Array.isArray(unavailable) && unavailable.includes(key)) return `<span>${stages[key]} · 数据不足或暂不可用</span>`;
+      if (Array.isArray(completed) && completed.includes(key)) return `<span>✓ ${stages[key]}</span>`;
+      return '';
+    });
+    return `<div class="asst-progress" role="status">${steps.join('')}<strong>正在${stages[stage]}…</strong></div>`;
+  }
+
   function drawLog() {
     const box = el('asst-log');
     if (!box) return;
     const turns = session?.turns || [];
+    updateProgress(turns);
     if (turns.length === 0) {
       renderedTurns = 0;
       box.innerHTML = `<div class="asst-empty">
@@ -493,13 +522,18 @@ const AssistantScreen = (() => {
         previewChat(turns[index].question, {index, field: button.dataset.choiceField, value: button.dataset.choiceValue});
       };
     });
-    box.querySelectorAll('[data-report-records]').forEach((button) => {
+    box.querySelectorAll('[data-report-records]').forEach(button => {
       button.onclick = () => {
-        const { detail, category, count, amount } = JSON.parse(button.dataset.reportRecords);
-        const direction = detail.direction;
-        const title = category == null ? '本期相关账单' : `${categoryLabel(category || '其他', direction)}账单`;
-        showStatisticsDetails(title, detail, direction, category, count, amount,
-          (beforeAt, beforeId) => bridge.assistantReportRecords(JSON.stringify(detail), category != null, category ?? '', beforeAt, beforeId));
+        if (!button.isConnected) return;
+        const index = Number(button.closest('.asst-turn').dataset.turnIndex);
+        openReportRecords(JSON.parse(button.dataset.reportRecords), turns[index].question);
+      };
+    });
+    box.querySelectorAll('[data-insight-selection]').forEach(button => {
+      button.onclick = () => {
+        if (!button.isConnected) return;
+        const selection = JSON.parse(button.dataset.insightSelection);
+        previewChat(insightQuestions[selection.action], null, selection);
       };
     });
     // 旧卡片保留原来的账单跳转，报告使用上方的精确筛选。
@@ -516,30 +550,39 @@ const AssistantScreen = (() => {
     });
   }
 
-  /** 聊天布局下滚动容器是日志区，进入时定位到最新一轮。 */
-  function scrollBottom() {
+  /** 长报告从最新一轮的结论开始读，其余消息跟到底部。 */
+  function scrollLatest() {
     const log = el('asst-log');
-    if (log) log.scrollTop = log.scrollHeight;
+    if (!log) return;
+    const last = log.lastElementChild;
+    if (!busy && last?.querySelector('.asst-insight')) {
+      log.scrollTop += last.getBoundingClientRect().top - log.getBoundingClientRect().top;
+    } else log.scrollTop = log.scrollHeight;
   }
 
   function renderTurn(turn, isNew, key, index) {
     const state = turn.state || 'completed';
     const status = turn.status || '';
-    const cards = turn.cards || [];
-    const reports = cards.filter((card) => card.kind === 'report');
-    const stats = cards.filter((card) => card.kind !== 'report');
+    const cards = Array.isArray(turn.cards) ? turn.cards.slice(0, 2) : [];
+    const explanation = turn.explanation || cards.find(card => card.kind === 'insight')?.explanation;
+    const reports = cards.map((card, cardIndex) => {
+      if (card.kind === 'report') return renderReport(card);
+      if (card.kind === 'insight') return renderInsight(card, index, cardIndex, turn);
+      return '';
+    });
+    const stats = cards.filter(card => !['report', 'insight'].includes(card.kind));
     // 每条说明带错误标记，失败文案单独着色，其余保持中性灰。
     const notes = [];
     if (state === 'completed' && turn.explanation && !turn.answerVersion) {
       notes.push({text: '历史回答，文中数字未经本地核验。'});
     }
-    // 已有流式文本时不再显示「正在查询」；卡片先到时换成整理说明的提示。
-    if (state === 'running' && !turn.explanation) {
-      notes.push({ text: cards.length ? '已查到，正在整理说明…' : statusText('running') });
+    const progressText = state === 'running' && progress?.turnIndex === index ? renderProgress() : '';
+    if (state === 'running') {
+      if (!progressText && !explanation) notes.push({text: '正在处理…'});
     }
     else if (state === 'interrupted') notes.push({ text: '本轮已停止' });
     else if (state === 'failed') notes.push({ text: turn.error || '查询失败，可重试', error: true });
-    else if (status && status !== 'ok') notes.push({ text: statusText(status) });
+    else if (status && status !== 'ok' && !explanation) notes.push({ text: statusText(status) });
     // 澄清卡：候选来自本地查询，用户点一下就把选择带回原问句。
     const choice = turn.choice;
     const choices = choice && Array.isArray(choice.candidates) && choice.candidates.length
@@ -547,14 +590,15 @@ const AssistantScreen = (() => {
           `<button type="button" class="asst-choice" data-choice-index="${index}" data-choice-field="${escapeHtml(choice.field)}" data-choice-value="${escapeHtml(candidate)}">${escapeHtml(candidate)}</button>`).join('')}</div>`
       : '';
     const followUps = followUpsFor(turn);
-    return `<div class="asst-turn${isNew ? ' is-new' : ''}">
+    return `<div data-turn-index="${index}" class="asst-turn${isNew ? ' is-new' : ''}">
       <div class="asst-question">${escapeHtml(turn.question || '')}</div>
       <div class="asst-answer">
+        ${progressText}
         ${notes.map((note) => `<p class="asst-note${note.error ? ' is-error' : ''}">${escapeHtml(note.text)}</p>`).join('')}
-        ${turn.explanation ? `<div class="asst-note asst-md${state === 'running' ? ' is-streaming' : ''}">${renderMarkdown(turn.explanation)}</div>` : ''}
+        ${explanation ? `<div class="asst-note asst-md${state === 'running' ? ' is-streaming' : ''}">${renderMarkdown(explanation)}</div>` : ''}
         ${state === 'failed' && turn.errorDetail ? `<p class="asst-diag">诊断码：${escapeHtml(turn.errorDetail)}</p>` : ''}
         ${choices}
-        ${reports.map(renderReport).join('')}
+        ${reports.join('')}
         ${stats.length ? `<div class="asst-stats">
           <button type="button" class="asst-stats-toggle" data-stats="${escapeHtml(key)}" data-local="${stats.some(card => card.localFallback)}" aria-expanded="false">查看统计 (${stats.length})</button>
           <div class="asst-stats-body" hidden>${stats.map(renderCard).join('')}</div>
@@ -565,27 +609,115 @@ const AssistantScreen = (() => {
     </div>`;
   }
 
-  /** 两个可点的追问，只用已查到的分类/商户，不额外请模型生成。 */
+  /** 建议问句只使用通用文本，不能将本地分组名称拼进对话历史。 */
   function followUpsFor(turn) {
     if (turn.state !== 'completed' || (turn.status && turn.status !== 'ok')) return [];
-    const card = (turn.cards || [])[0];
-    if (!card) return [];
+    const card = turn.cards?.[0];
+    if (!card || turn.cards.some(item => item.kind === 'insight')) return [];
     const word = /收入/.test(turn.question || '') ? '收入' : '支出';
-    const top = (card.rows || [])[0]?.name || '';
-    let list;
-    if (card.kind === 'breakdown' && top) {
-      const amountAsk = word === '收入' ? `${top}这个月收入多少` : `${top}这个月花了多少`;
-      list = [`${top}最近半年走势`, amountAsk];
-    } else if (card.kind === 'summary') {
-      list = [`这个月${word}按分类排行`, `最近半年${word}走势`];
-    } else if (card.kind === 'trend') {
-      list = ['和上个月比', `这个月${word}按分类排行`];
-    } else if (card.kind === 'compare') {
-      list = [`这个月${word}按分类排行`, `最近半年${word}走势`];
-    } else {
-      list = [`这个月${word}按分类排行`, '和上个月比'];
+    const ranking = `这个月${word}按分类排行`;
+    const trend = `最近半年${word}走势`;
+    const list = card.kind === 'trend' ? ['和上个月比', ranking]
+      : card.kind === 'breakdown' ? [trend, '和上个月比']
+      : card.kind === 'report' || card.kind === 'list' ? [ranking, '和上个月比'] : [ranking, trend];
+    return list.filter(q => q !== turn.question);
+  }
+
+  function openReportRecords({detail, category, count, amount}, question) {
+    const direction = detail.direction;
+    const title = category == null ? '相关账单' : `${categoryLabel(category || '其他', direction)}账单`;
+    showStatisticsDetails(title, detail, direction, category, count, amount, (beforeAt, beforeId) => {
+      const page = bridge.assistantReportRecords(JSON.stringify(detail), category != null, category ?? '', beforeAt, beforeId);
+      const latest = JSON.parse(page);
+      const changed = latest.ok && ((Number.isFinite(amount) && latest.amount !== amount) ||
+        (Number.isFinite(count) && latest.count !== count));
+      if (changed || latest.stale === true) {
+        // 分页组件在 loadPage 返回后同步重绘弹层，再附加原报告的过期提示。
+        queueMicrotask(() => showReportUpdate(question, latest.stale === true));
+      }
+      return page;
+    });
+  }
+
+  function showReportUpdate(question, stale) {
+    const content = el('sheet-content');
+    const summary = content.querySelector('.sheet-copy');
+    if (!summary || !el('sheet').open) return;
+    if (stale) {
+      // 候选与原报告已不匹配，不能继续翻页或沿用原笔数与金额。
+      summary.textContent = '原核对项已失效。';
+      content.replaceChildren(summary);
     }
-    return [...new Set(list)].filter((q) => q !== turn.question).slice(0, 2);
+    summary.insertAdjacentHTML('afterend', `<div class="asst-report-update" role="status">
+      <span>账本已更新，${stale ? '请重新分析。' : '当前明细与历史报告不同。'}</span>
+      <button type="button">重新分析</button></div>`);
+    summary.nextElementSibling.querySelector('button').onclick = () => {
+      const input = el('asst-question');
+      if (busy || input.disabled) return notify('请先结束当前任务或检查助手设置');
+      if (input.value.trim() && input.value.trim() !== question) return notify('请先保留或清空输入框中的草稿');
+      closeSheet(false);
+      input.value = question;
+      input.focus();
+      notify('请确认问题和日期范围后发送');
+    };
+  }
+
+  // 只有原生端能按同一口径重新核对的分类行，才提供本地追问。
+  function selectableCategory(turn, card, row) {
+    return turn?.state === 'completed' && turn.status === 'ok' && card?.kind === 'insight' &&
+      card.schemaVersion === 1 && card.insightKind === 'attribution' && card.detail?.carry &&
+      typeof row?.category === 'string' && row.category.trim() && Array.isArray(row.periods) &&
+      [2, 4].includes(row.periods.length) && row.periods.every(period =>
+        period?.detail && Number.isSafeInteger(period.amount) && Number.isSafeInteger(period.count));
+  }
+
+  function renderInsight(card, turnIndex, cardIndex, turn) {
+    if (card.schemaVersion !== 1 || !Array.isArray(card.sections)) {
+      return '<p class="asst-note">当前版本无法显示此报告，请重新查询。</p>';
+    }
+    // 所有增减项共用同一尺度，以中线区分方向，精确金额始终带符号。
+    let peak = 1;
+    for (const section of card.sections) {
+      if (!Array.isArray(section?.rows)) continue;
+      for (const row of section.rows) if (Number.isSafeInteger(row?.delta)) peak = Math.max(peak, Math.abs(row.delta));
+    }
+    const sections = card.sections.map((section, sectionIndex) => {
+      if (!Array.isArray(section?.rows)) return '';
+      const rows = section.rows.map((row, rowIndex) => {
+        if (!row) return '';
+        const target = {turnIndex, cardIndex, sectionIndex, rowIndex};
+        const actions = selectableCategory(turn, card, row)
+          ? Object.entries(insightQuestions).map(([action, question]) => `<button type="button" ${busy ? 'disabled' : ''}
+              data-insight-selection="${escapeHtml(JSON.stringify({...target, action}))}">${question}</button>`).join('') : '';
+        const delta = Number.isSafeInteger(row.delta) ? row.delta : null;
+        const value = row.value || (delta === null ? '' : `${delta > 0 ? '+' : ''}${money(delta)}`);
+        const bar = delta === null ? '' : `<span class="asst-trend-bar${delta < 0 ? ' is-less' : ''}" aria-hidden="true">
+          <i style="width:${Math.abs(delta) / peak * 50}%"></i></span>`;
+        // 月均值仅用于对比，明细只跳转到实际发生过的月份。
+        const periods = Array.isArray(row.periods) ? row.periods : row.detail ? [row] : [];
+        const links = periods.map(period => {
+          if (!period?.detail || !Number.isSafeInteger(period.count) || !Number.isSafeInteger(period.amount)) return '';
+          const {detail, count, amount} = period;
+          const category = period.category ?? row.category ?? null;
+          const payload = escapeHtml(JSON.stringify({detail, category, count, amount}));
+          const label = period === row ? '查看明细' : `${period.label}明细`;
+          return `<button type="button" data-report-records="${payload}">${escapeHtml(label)} <span aria-hidden="true">›</span></button>`;
+        }).join('');
+        return `<div class="asst-insight-row" role="group" aria-label="${escapeHtml(row.label)}">
+          <div class="asst-insight-line"><span>${escapeHtml(row.label)}</span><strong>${escapeHtml(value)}</strong></div>
+          ${bar}
+          ${links ? `<div class="asst-insight-links">${links}</div>` : ''}
+          ${actions ? `<div class="asst-insight-actions">${actions}</div>` : ''}
+        </div>`;
+      }).join('');
+      return `<div class="asst-insight-section">${section.title ? `<h3>${escapeHtml(section.title)}</h3>` : ''}${rows}</div>`;
+    });
+    const range = card.from && card.through ? `<small>${escapeHtml(card.from)} 至 ${escapeHtml(card.through)}</small>` : '';
+    const filters = Array.isArray(card.filters) ? card.filters
+      .filter(item => item && !['日期', '方向'].includes(item.label))
+      .map(item => `${item.label}：${item.value}`).join(' · ') : '';
+    return `<section class="asst-card asst-insight"><header><h2>${escapeHtml(card.title)}</h2>${range}
+      ${filters ? `<small>${escapeHtml(filters)}</small>` : ''}</header>${sections.join('')}</section>`;
   }
 
   function renderReport(card) {
@@ -607,11 +739,11 @@ const AssistantScreen = (() => {
     const extraFilters = (card.filters || []).filter((filter) => !['日期', '方向'].includes(filter.label));
     // 横条只表示增加额，金额标签给出精确数值，点整行核对本期账单。
     return `<section class="asst-card asst-report" aria-label="本期${name}报告">
-      <div class="asst-report-total"><span>本期${name}</span><strong>${format(card.current)}</strong></div>
+      <div class="asst-report-total"><span>本期${name}</span><strong>${money(card.current)}</strong></div>
       <div class="asst-report-meta">${escapeHtml(card.from)} 至 ${escapeHtml(card.through)} · ${Number(card.count)} 笔</div>
       <div class="asst-report-compare"><span>${headline}</span>${card.base == null || trend === 'flat' ? '' :
         `<strong class="${tone}">${card.delta === 0 ? '' : signed(card.delta)}${card.ratio == null ? '' : `（${(Math.abs(card.ratio) * 100).toFixed(1)}%）`}</strong>`}</div>
-      ${card.base == null ? '' : `<div class="asst-report-meta">同期月均 ${format(card.base)} · 较上月同期 ${signed(card.previousDelta)}</div>`}
+      ${card.base == null ? '' : `<div class="asst-report-meta">同期月均 ${money(card.base)} · 较上月同期 ${signed(card.previousDelta)}</div>`}
       ${basePeriods ? `<div class="asst-report-meta">比较日期：${escapeHtml(basePeriods)}</div>` : ''}
       ${extraFilters.length ? `<div class="asst-report-meta">${escapeHtml(extraFilters.map((item) => `${item.label}：${item.value}`).join(' · '))}</div>` : ''}
       ${rows.length ? `<div class="asst-report-groups ${income ? 'is-income' : ''}">
@@ -902,7 +1034,7 @@ const AssistantScreen = (() => {
         </button>
       </div>
       ${hasService ? `
-        <p class="asst-warn" id="asst-disclosure"><strong>会发送</strong>：你主动发送的问题、近期问句、查询状态，以及账单统计数字（金额、笔数）、日期、收支方向和匿名分组。<br><strong>不发送</strong>：商户、分类名、备注、账户、标签、截图和逐笔记录。</p>
+        <p class="asst-warn" id="asst-disclosure"><strong>会发送</strong>：本轮问题原文和最近最多 6 轮已完成的问句与状态，包括你写进问题的名称。查账时还可能发送金额、笔数、日期、收支方向和匿名分组。<br><strong>不会自动发送</strong>商户、分类名、备注、账户、标签、截图、逐笔记录、预算、预测或待核对项。</p>
         <label class="asst-field"><input type="checkbox" id="asst-enabled" ${config.enabled ? 'checked' : ''}> 开启账本助手</label>
         <label class="asst-field"><input type="checkbox" id="asst-consent" ${!addressChanged && config.chatConsent && config.summaryConsent ? 'checked' : ''}> 我同意向当前 AI 服务发送对话与账单统计摘要</label>
         <div class="asst-actions">
@@ -965,7 +1097,7 @@ const AssistantScreen = (() => {
     previewChat(text);
   }
 
-  function chatPreview(question, choice) {
+  function chatPreview(question, choice, insightSelection) {
     const config = readSnapshot();
     if (!config.allowed || config.runningSession || !currentId) return null;
     const current = readSession(currentId);
@@ -976,27 +1108,42 @@ const AssistantScreen = (() => {
       if (source?.question !== question || source.choice?.field !== choice.field ||
           !source.choice.candidates.includes(choice.value)) return null;
     }
-    const history = turns.filter(turn => turn.state === 'completed' && turn.question?.trim())
-      .slice(-6).map(turn => [turn.question, turn.status ?? 'ok']);
+    if (insightSelection) {
+      const {turnIndex, cardIndex, sectionIndex, rowIndex, action} = insightSelection;
+      const source = turns[turnIndex];
+      const card = source?.cards?.[cardIndex];
+      const row = card?.sections?.[sectionIndex]?.rows?.[rowIndex];
+      if (!selectableCategory(source, card, row) || question !== insightQuestions[action] ||
+          JSON.stringify(card) !== JSON.stringify(session?.turns?.[turnIndex]?.cards?.[cardIndex])) return null;
+    }
+    const limit = Number.isInteger(config.historyLimit) ? Math.min(6, Math.max(0, config.historyLimit)) : 6;
+    const history = [];
+    for (let i = turns.length - 1; i >= 0 && history.length < limit; i--) {
+      const turn = turns[i];
+      if (turn.state !== 'completed' || typeof turn.question !== 'string' || !turn.question.trim()) continue;
+      const status = turn.status ?? 'ok';
+      history.unshift([turn.question, historyStatuses.has(status) ? status : 'unavailable']);
+    }
     return {sessionId: currentId, question, history, consent: true, model: config.model, baseUrl: config.baseUrl,
-      ...(choice ? {choiceIndex: choice.index} : {})};
+      ...(choice ? {choiceIndex: choice.index} : {}), ...(insightSelection ? {insightSelection} : {})};
   }
 
-  function previewChat(question, choice) {
+  function previewChat(question, choice, insightSelection) {
     if (busy || !question) return;
-    const preview = chatPreview(question, choice);
+    if (question.length > 500) return notify('问题请控制在 500 字以内');
+    const preview = chatPreview(question, choice, insightSelection);
     if (!preview) return notify('请检查助手设置和当前会话后重试');
     const approval = JSON.stringify(preview);
     const result = JSON.parse(choice ? bridge.assistantChoose(approval, choice.field, choice.value)
       : bridge.assistantAsk(approval, question));
     if (result.ok === false) return notify(result.error || '发送失败');
     const input = el('asst-question');
-    if (!choice && input.value.trim() === question) input.value = '';
+    if (!choice && !insightSelection && input.value.trim() === question) input.value = '';
     busy = true;
     session = readSession(currentId);
     drawLog();
     drawComposer();
-    scrollBottom();
+    scrollLatest();
     pollDeadline = Date.now() + 90_000;
     startPolling();
   }
@@ -1072,6 +1219,7 @@ const AssistantScreen = (() => {
       </div>`);
     el('asst-remove-confirm').onclick = () => {
       closeSheet();
+      if (busy) stop();
       bridge.assistantDelete(currentId);
       currentId = null;
       readSnapshot();

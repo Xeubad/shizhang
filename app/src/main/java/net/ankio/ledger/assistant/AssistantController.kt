@@ -4,6 +4,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.withTimeout
 import net.ankio.ledger.LedgerApp
 import net.ankio.ledger.ledger
 import org.json.JSONArray
@@ -16,7 +18,13 @@ import org.json.JSONObject
 class AssistantController(private val app: LedgerApp) {
     val settings by lazy { AssistantSettings(app) }
     val sessions by lazy { AssistantSessionStore(app) }
-    private val query by lazy { AssistantQueryService(app.store) }
+    private val query by lazy { AssistantQueryService(app.store).apply { budgetSnapshot = app.monthlyBudget::snapshot } }
+    private var progress: JSONObject? = null
+    private var progressRevision = 0L
+
+    @Synchronized fun progressSnapshot(): JSONObject? = progress?.takeIf {
+        progressRevision == app.revision.value && it.optString("sessionId") == runningSession
+    }
     // 测试可替换为假传输。
     @Volatile var transport: AssistantTransport = HttpAssistantTransport()
 
@@ -31,6 +39,7 @@ class AssistantController(private val app: LedgerApp) {
 
     @Synchronized fun cancel() {
         ++requestNumber
+        progress = null
         analysisRevision = null
         analysisAnswer = null
         val session = runningSession
@@ -144,11 +153,15 @@ class AssistantController(private val app: LedgerApp) {
                 (0 until candidates.length()).none { candidates.opt(it) == value }) return expired
             JSONObject().put("filters", JSONObject().put(field, value))
         }
+        val followUp = if (preview.has("insightSelection")) {
+            if (selection != null) return expired
+            resolveInsightSelection(session, preview.optJSONObject("insightSelection") ?: return expired, text) ?: return expired
+        } else null
         val index = sessions.startTurn(sessionId, text)
         if (index < 0) return "会话不存在"
 
         // 追问继承：取最近一轮已完成查询的条件，条件只在本地使用。
-        val previous = lastCarry(session)
+        val previous = followUp?.carry ?: lastCarry(session)
         val collected = JSONArray()
         // 本轮用于作答的查询条件独立于展示，未选卡也能继续追问。
         var carry: JSONObject? = null
@@ -157,10 +170,33 @@ class AssistantController(private val app: LedgerApp) {
         analysisRevision = null
         analysisAnswer = null
         val revision = app.revision.value
+        progress = null
+        progressRevision = revision
         runningSession = sessionId
+        fun current() = synchronized(this@AssistantController) {
+            requestNumber == number && runningSession == sessionId && app.revision.value == revision
+        }
+        fun report(step: AssistantProgress) = synchronized(this@AssistantController) {
+            if (current() && step.seq > (progress?.optInt("seq") ?: 0)) {
+                progress = JSONObject().put("sessionId", sessionId).put("turnIndex", index)
+                    .put("seq", step.seq).put("stage", step.stage)
+                    .put("completed", JSONArray(step.completed)).put("unavailable", JSONArray(step.unavailable))
+            }
+        }
         job = app.scope.launch(start = CoroutineStart.LAZY) {
             val result = try {
-                AssistantRuntime(query, transport) { model, usage ->
+                if (followUp != null) {
+                    report(AssistantProgress(1, "comparing", emptyList(), emptyList()))
+                    val result = withTimeout(90_000L) { runInterruptible { followUp.run(query) } }
+                    val card = result.optJSONObject("card")
+                    if (card == null) AssistantResult(result.optString("status", "unavailable"),
+                        explanation = result.optString("message", "暂时无法分析"))
+                    else {
+                        collected.put(card)
+                        carry = card.getJSONObject("detail").getJSONObject("carry")
+                        AssistantResult("ok", card.getString("explanation"))
+                    }
+                } else AssistantRuntime(query, transport) { model, usage ->
                     app.tokenUsage.record(net.ankio.ledger.ocr.AiTokenUsageStore.FEATURE_ASSISTANT, model, usage)
                 }.run(
                     baseUrl = service.baseUrl,
@@ -173,6 +209,8 @@ class AssistantController(private val app: LedgerApp) {
                     onCard = { collected.put(it) },
                     onCarry = { latest -> carry = latest },
                     onChoice = { latest -> choice = latest },
+                    onProgress = ::report,
+                    isCurrent = ::current,
                 )
             } catch (error: kotlinx.coroutines.TimeoutCancellationException) {
                 // 总预算超时也走失败态，否则轮次会一直停在运行中。
@@ -211,6 +249,7 @@ class AssistantController(private val app: LedgerApp) {
                     if (app.revision.value == revision) sessions.finishTurn(sessionId, index, turn)
                     else interrupt(sessionId)
                 } finally {
+                    progress = null
                     runningSession = null
                     job = null
                     app.changed()
@@ -252,7 +291,7 @@ class AssistantController(private val app: LedgerApp) {
             in 500..599 -> "模型服务暂时不可用，稍后再试"
             else -> "模型服务返回错误（HTTP ${error.code}）"
         }
-        is AssistantServiceException -> "模型服务返回错误：${error.message?.take(60) ?: ""}"
+        is AssistantServiceException -> "模型服务返回错误，请检查配置或稍后重试"
         is AssistantProtocolException -> "返回内容无法识别，请检查 API 地址是否以 /v1 结尾"
         is com.google.adk.kt.agents.LlmCallsLimitExceededException ->
             "查询步骤太多，没能给出结论，换个更具体的问法试试"
@@ -276,7 +315,7 @@ class AssistantController(private val app: LedgerApp) {
         return (0 until turns.length()).mapNotNull { i ->
             val turn = turns.optJSONObject(i) ?: return@mapNotNull null
             if (turn.optString("state") != "completed") return@mapNotNull null
-            turn.optString("question").takeIf { it.isNotBlank() }?.let { it to turn.optString("status", "ok") }
+            turn.optString("question").takeIf { it.isNotBlank() }?.let { it to historyStatus(turn.optString("status", "ok")) }
         }
     }
 
@@ -285,7 +324,7 @@ class AssistantController(private val app: LedgerApp) {
         val turns = session.optJSONArray("turns") ?: return null
         for (i in turns.length() - 1 downTo 0) {
             val turn = turns.optJSONObject(i) ?: continue
-            if (turn.optString("state") != "completed") continue
+            if (turn.optString("state") != "completed" || turn.optString("status", "ok") != "ok") continue
             turn.optJSONObject("carry")?.let { return it }
             val cards = turn.optJSONArray("cards") ?: continue
             val card = cards.optJSONObject(cards.length() - 1) ?: continue

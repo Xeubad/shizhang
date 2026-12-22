@@ -42,26 +42,38 @@ function installNative() {
       return json({revision: this.staleLocal ? 'old' : scope.revision, budgetCents: this.budget ?? 12000,
         merchant, category: change('餐饮', null, 400, 700)});
     },
-    assistantReportRecords(input, grouped, category) {
+    assistantReportRecords(input, grouped, category, beforeAt, beforeId) {
       const detail = JSON.parse(input);
       this.detailArgs = {detail, grouped, category};
+      this.cursor = [beforeAt, beforeId];
+      if (this.detailPages) return json(this.detailPages[beforeId]);
       const prior = detail.from === '2024-02-01';
       const amount = grouped ? (prior ? 700 : 400) : (prior ? 300 : 850);
       return json({records: [{id: 42, merchant: detail.merchant || '合成分类店', direction: 'EXPENSE',
         occurredAt: Date.parse(detail.from), statisticalAmountCents: amount}], count: 1, amount, hasMore: false});
     },
     assistantSnapshot() {
-      return json({allowed: this.allowed, runningSession: this.runningSession, model: this.model || 'fake-model', baseUrl: 'https://fake.invalid/v1',
-        sessions: ['original', 'other'].map(id => ({id, title: id, updatedAt: Date.now()}))});
+      this.snapshots = (this.snapshots || 0) + 1;
+      return json({allowed: this.allowed, hasApiKey: true, historyLimit: this.historyLimit, progress: this.progress,
+        runningSession: this.runningSession, model: this.model || 'fake-model', baseUrl: 'https://fake.invalid/v1',
+        sessions: ['original', 'other'].filter(id => id !== this.deleted).map(id => ({id, title: this.names?.[id] || id, updatedAt: Date.now()}))});
     },
+    assistantRename(id, title) { this.names = {[id]: title}; return json({}); },
+    assistantDelete(id) { this.deleted = id; this.turns = []; return json({}); },
     assistantSession(id) { return json({id, turns: this.turns || []}); },
     assistantAsk(input, question) {
       this.asks.push([input, question]);
+      if (this.rejectAsk) return json({ok: false, error: '授权已变化，请重试'});
       this.runningSession = input.startsWith('{') ? JSON.parse(input).sessionId : input;
       return json({});
     },
     assistantChoose(...args) { this.choices = args; return json({}); },
-    assistantCancel() { this.cancelled = this.runningSession; this.runningSession = null; return json({}); },
+    assistantCancel() {
+      this.cancelled = this.runningSession;
+      this.runningSession = null;
+      if (this.turns?.at(-1)?.state === 'running') this.turns.at(-1).state = 'interrupted';
+      return json({});
+    },
     assistantAnalyze(input) {
       if (this.unavailable) throw Error('offline');
       this.calls.push(JSON.parse(input));
@@ -84,6 +96,15 @@ async function check(browser, scenario) {
   const click = selector => page.locator(selector).click();
   const run = patch => page.evaluate(patch => { Object.assign(LedgerNative, patch); }, patch);
   const calls = () => page.evaluate(() => LedgerNative.calls);
+  const asks = () => page.evaluate(() => LedgerNative.asks);
+  const log = page.locator('#asst-log');
+  const shot = async name => {
+    if (process.env.ASSISTANT_SCREENSHOT_DIR) {
+      await page.evaluate(() => document.fonts.ready);
+      await log.evaluate(node => { node.scrollTop = 0; });
+      await page.screenshot({path: path.join(process.env.ASSISTANT_SCREENSHOT_DIR, `assistant-${name}.png`), animations: 'disabled'});
+    }
+  };
   const panel = page.locator('#stats-assistant');
   const start = async () => {
     await click('#stats-interpret');
@@ -139,6 +160,232 @@ async function check(browser, scenario) {
     assert.deepEqual(errors, []);
     return;
   }
+  if (scenario === 'history') {
+    await click('#stats .assistant-entry');
+    await click('#asst-settings');
+    const disclosure = await page.locator('#asst-disclosure').innerText();
+    assert.match(disclosure, /6 轮/);
+    assert.match(disclosure, /原文/);
+    await click('#asst-settings');
+    for (const [length, historyLimit, expected] of [[0, 6, 0], [6, 6, 6], [7, undefined, 6], [16, 99, 6], [30, 6, 6], [8, 2, 2]]) {
+      const turns = Array.from({length}, (_, i) => ({question: `问题${i}`, state: 'completed', status: 'ok'}));
+      if (length) turns[length - 1].status = 'no_match';
+      turns.push({question: '   ', state: 'completed'}, {question: '已取消', state: 'interrupted'}, {question: '失败', state: 'failed'});
+      await run({turns, historyLimit});
+      await page.fill('#asst-question', '下一问');
+      await click('#asst-send');
+      const [raw, question] = (await asks()).at(-1);
+      assert.equal(question, '下一问');
+      assert.deepEqual(JSON.parse(raw).history, turns.slice(length - expected, length).map(t => [t.question, t.status]));
+      await click('#asst-stop');
+      assert.equal(await log.locator('.asst-turn').count(), turns.length);
+    }
+    await run({turns: [{question: '状态未知', state: 'completed', status: '敏感状态'}, {question: '旧问句', state: 'completed'}]});
+    await page.fill('#asst-question', '再问');
+    await click('#asst-send');
+    assert.deepEqual(JSON.parse((await asks()).at(-1)[0]).history, [['状态未知', 'unavailable'], ['旧问句', 'ok']]);
+    await click('#asst-stop');
+    await run({asks: []});
+    await page.fill('#asst-question', '问'.repeat(501));
+    await click('#asst-send');
+    assert.deepEqual(await asks(), []);
+    await run({allowed: false});
+    await page.fill('#asst-question', '保留草稿');
+    await click('#asst-send');
+    assert.deepEqual(await asks(), []);
+    assert.equal(await page.inputValue('#asst-question'), '保留草稿');
+    await run({allowed: true, rejectAsk: true});
+    await click('#asst-send');
+    assert.equal(await page.inputValue('#asst-question'), '保留草稿');
+    assert.equal(await page.locator('#asst-stop').isVisible(), false);
+    assert.deepEqual(errors, []);
+    return;
+  }
+  if (scenario === 'progress') {
+    const running = {question: '本月比上月多花在哪？', state: 'running'};
+    const progress = {sessionId: 'original', turnIndex: 0, seq: 1, stage: 'querying', completed: [], unavailable: []};
+    await run({runningSession: 'original', turns: [running], progress});
+    await click('#stats .assistant-entry');
+    const stage = log.locator('.asst-progress');
+    assert.match(await stage.innerText(), /正在查询/);
+    const tick = async patch => {
+      const before = await page.evaluate(patch => {Object.assign(LedgerNative, patch); return LedgerNative.snapshots;}, patch);
+      await page.waitForFunction(n => LedgerNative.snapshots > n, before);
+    };
+    const comparison = {...progress, seq: 3, stage: 'comparing', completed: ['querying', 'querying', '<private>']};
+    await tick({progress: comparison});
+    const evidence = await stage.innerText();
+    assert.match(evidence, /正在对比/);
+    assert.equal(evidence.match(/✓/g).length, 1);
+    assert.doesNotMatch(evidence, /private/);
+    for (const bad of [{seq: 2}, {seq: 3}, {seq: 4, turnIndex: 1}, {seq: 5, sessionId: 'other'}]) {
+      await tick({progress: {...progress, ...bad}});
+      assert.equal(await stage.innerText(), evidence);
+    }
+    await tick({progress: {...comparison, seq: 6, stage: 'checking', unavailable: ['comparing']}});
+    assert.match(await stage.innerText(), /正在核对/);
+    assert.match(await stage.innerText(), /不足|不可用/);
+    await tick({progress: {...comparison, seq: 7, stage: 'composing', unavailable: ['comparing']}});
+    assert.match(await stage.innerText(), /正在整理说明/);
+    await shot('progress');
+    await click('#asst-stop');
+    assert.equal(await stage.count(), 0);
+    assert.match(await log.innerText(), /本轮已停止/);
+    await shot('interrupted');
+    await run({runningSession: 'original', turns: [running], progress});
+    await page.evaluate(() => AssistantScreen.open());
+    assert.match(await stage.innerText(), /正在查询/);
+    await tick({turns: [{...running, state: 'failed', error: '网络中断'}], runningSession: null, progress: comparison});
+    assert.equal(await stage.count(), 0);
+    assert.match(await log.innerText(), /网络中断/);
+    await run({runningSession: 'original', turns: [running], progress});
+    await page.evaluate(() => AssistantScreen.open());
+    await tick({model: 'model-b', runningSession: null, turns: [{...running, state: 'interrupted'}]});
+    assert.equal(await stage.count(), 0);
+    assert.match(await page.locator('#assistant .subtitle').innerText(), /model-b/);
+    await click('#asst-history-open');
+    await click('#asst-rename');
+    await page.fill('#asst-rename-input', '新名字<示例>');
+    await click('#asst-rename-confirm');
+    assert.equal(await page.locator('.asst-session.active .asst-session-title').textContent(), '新名字<示例>');
+    await click('#asst-history-close');
+    await run({runningSession: 'original', turns: [running], progress, cancelled: null});
+    await page.evaluate(() => AssistantScreen.open());
+    await click('#asst-history-open');
+    await click('#asst-remove');
+    await click('#asst-remove-confirm');
+    assert.equal(await stage.count(), 0);
+    assert.equal(await page.evaluate(() => LedgerNative.cancelled), 'original');
+    assert.equal(await page.locator('.asst-session.active').getAttribute('data-id'), 'other');
+    assert.equal(await page.locator('#asst-question').isEnabled(), true);
+    assert.deepEqual(errors, []);
+    return;
+  }
+  if (scenario === 'insights') {
+    const question = '这个月为什么花得多？';
+    const explanation = '支出 1,250 元，较上月同期增加 250 元。';
+    const period = (month, amount, count, label, category = '餐饮') => {
+      const range = {from: `2024-${month}-01`, through: `2024-${month}-15`};
+      return {amount, count, label, category, detail: {...range, direction: 'EXPENSE', carry: {...range, merchant: '本地商户'}}};
+    };
+    const current = period('03', 48000, 2, '本期');
+    const prior = period('02', 30000, 1, '上月同期');
+    const rows = [
+      {label: '餐饮', value: '+180 元', delta: 18000, category: '餐饮', periods: [current, prior]},
+      {label: '交通', value: '+120 元 · 本期新增', delta: 12000, category: '交通', periods: [
+        period('03', 12000, 1, '本期', '交通'), period('02', 0, 0, '基期', '交通')]},
+      {label: '购物', value: '-50 元', delta: -5000, category: '购物', periods: [
+        period('03', 8000, 1, '本期', '购物'), period('02', 13000, 1, '基期', '购物')]},
+    ];
+    const card = {kind: 'insight', schemaVersion: 1, insightKind: 'attribution', title: '支出变化', explanation,
+      from: current.detail.from, through: current.detail.through, detail: current.detail,
+      filters: [{label: '排除分类', value: '房租<合成>'}], sections: [{title: '对比上月同期', rows}]};
+    const turn = {question, state: 'completed', status: 'ok', answerVersion: 2, explanation, cards: [card]};
+    const record = (id, amount) => ({id, merchant: '本地商户', direction: 'EXPENSE',
+      occurredAt: Date.parse('2024-03-06'), statisticalAmountCents: amount});
+    const detailPages = {
+      0: {count: 2, amount: 48000, records: [record(42, 30000)], hasMore: true, nextCursor: {occurredAt: 1234, id: 42}},
+      42: {count: 2, amount: 48000, records: [record(41, 18000)], hasMore: false}
+    };
+    await run({turns: [turn], detailPages});
+    await click('#stats .assistant-entry');
+    const report = log.locator('.asst-insight').first();
+    assert.equal(await report.isVisible(), true);
+    assert.equal((await log.innerText()).split(explanation).length, 2);
+    assert.match(await report.innerText(), /2024-03-01.*2024-03-15/);
+    assert.match(await report.innerText(), /排除分类.*房租<合成>/);
+    assert.match(await report.innerText(), /\+180 元/);
+    assert.match(await report.innerText(), /-50 元/);
+    assert.equal((await report.innerText()).match(/180/g).length, 1, '金额不应展示两次');
+    assert.equal(await report.locator('.asst-trend-bar').count(), 3);
+    assert.deepEqual(await asks(), []);
+    await page.setViewportSize({width: 390, height: 844});
+    await shot('insight');
+    await page.setViewportSize({width: 320, height: 740});
+    await page.emulateMedia({colorScheme: 'dark'});
+    await page.addStyleTag({content: 'html {font-size: 20px !important;}'});
+    assert.equal(await log.evaluate(node => node.scrollWidth <= node.clientWidth), true);
+    assert.ok(await report.locator('button').evaluateAll(buttons => buttons.every(button =>
+      button.clientHeight >= 40 && button.scrollWidth <= button.clientWidth)));
+    await shot('insight-dark');
+    const details = report.getByRole('group', {name: '餐饮'}).locator('[data-report-records]');
+    assert.equal(await details.count(), 2);
+    await details.first().click();
+    assert.deepEqual(await page.evaluate(() => LedgerNative.detailArgs), {detail: current.detail, grouped: true, category: '餐饮'});
+    await click('#category-more');
+    assert.deepEqual(await page.evaluate(() => LedgerNative.cursor), [1234, 42]);
+    assert.equal(await page.locator('[data-category-record]').count(), 2);
+    await page.evaluate(() => closeSheet(false));
+    await details.last().click();
+    assert.deepEqual(await page.evaluate(() => LedgerNative.detailArgs), {detail: prior.detail, grouped: true, category: '餐饮'});
+    await page.locator('#sheet-content').getByText(/账本已更新/).waitFor();
+    await page.locator('#sheet').getByRole('button', {name: '重新分析'}).click();
+    assert.deepEqual(await asks(), [], '重算必须让用户先确认问题和查询范围');
+    assert.equal(await page.inputValue('#asst-question'), question);
+    for (const [action, title, index] of [['only', '只看这个分类', 0], ['exclude', '排除这项再算', 1]]) {
+      await report.getByRole('button', {name: title}).nth(index).click();
+      const [raw, sent] = (await asks()).at(-1);
+      assert.equal(sent, title);
+      assert.doesNotMatch(raw, /餐饮|交通|购物|本地商户|房租|48000/);
+      assert.deepEqual(JSON.parse(raw).insightSelection, {turnIndex: 0, cardIndex: 0, sectionIndex: 0, rowIndex: index, action});
+      await click('#asst-stop');
+    }
+    const reopen = async turns => {
+      await run({turns});
+      await page.evaluate(() => AssistantScreen.open());
+    };
+    const strange = '<img src=x onerror="alert(1)">';
+    const months = [current, prior, period('01', 32000, 1, '1 月'), period('12', 28000, 1, '12 月')];
+    await reopen([{...turn, cards: [{...card, sections: [{title: strange, rows: [
+      {...rows[0], label: strange, value: strange, periods: months, detail: current.detail},
+    ]}]}, {...card, schemaVersion: 99}, card]}]);
+    assert.match(await log.innerText(), /重新查询/);
+    assert.ok((await report.innerText()).includes(strange));
+    assert.equal(await log.locator('img').count(), 0);
+    assert.equal(await log.locator('[data-report-records]').count(), 4, '均值不能跳转，按实际月份展开');
+    await reopen([{...turn, explanation: '同类历史记录不足，暂时无法比较。', status: 'unavailable', cards: [
+      {...card, insightKind: 'anomaly', title: '大额支出核对', sections: [{title: '参考期', rows: [{label: '过去 90 天', value: '样本不足'}]}]},
+    ]}]);
+    assert.doesNotMatch(await log.innerText(), /本地查询暂时不可用|%/);
+    await shot('insufficient');
+    const titles = ['消费频次', '预算执行', '月末估算', '疑似周期支出', '疑似重复'];
+    await reopen(['frequency', 'budget', 'forecast', 'recurring', 'duplicate'].map((insightKind, i) => ({...turn, cards: [
+      {...card, insightKind, title: titles[i], sections: [{title: '核对依据', rows: [{...current, label: '账单', value: '待核对'}]}]}
+    ]})));
+    for (const title of titles) assert.ok((await log.innerText()).includes(title));
+    assert.equal(await log.locator('[data-report-records]').count(), 5);
+    assert.equal(await log.locator('[data-insight-selection]').count(), 0, '非归因报告不能使用分类追问');
+    await run({detailPages: {0: {ok: false, stale: true}}});
+    await log.locator('[data-report-records]').last().click();
+    await page.locator('#sheet-content').getByText(/账本已更新/).waitFor();
+    assert.equal(await page.locator('#sheet-content [data-category-record]').count(), 0);
+    assert.equal(await page.locator('#sheet-content [data-stats-more]').count(), 0, '过期候选不可继续翻页');
+    assert.equal((await asks()).length, 2);
+    await page.evaluate(() => closeSheet(false));
+    await reopen([{...turn, status: 'unavailable'}, {...turn, cards: [{...card, sections: [{title: '不完整', rows: [
+      {...rows[0], periods: [current]},
+    ]}]}]}]);
+    assert.equal(await log.locator('[data-insight-selection]').count(), 0, '不可用或证据不全时不提供分类追问');
+    await reopen([{...turn, explanation: '', cards: [{...card, schemaVersion: 88, explanation: '旧版分析文字'}]}]);
+    assert.match(await log.innerText(), /旧版分析文字/);
+    assert.match(await log.innerText(), /重新查询/);
+    assert.deepEqual(errors, []);
+    return;
+  }
+  if (scenario === 'legacy') {
+    const report = {kind: 'report', direction: 'EXPENSE', from: '2024-03-01', through: '2024-03-29',
+      current: 850, count: 1, base: 300, delta: 550, previousDelta: 550, rows: [{name: '餐饮', count: 1, amount: 850, delta: 550}]};
+    const breakdown = {kind: 'breakdown', direction: 'EXPENSE', rows: [{name: '合成隐私商户', count: 1, amount: 850}]};
+    await run({turns: [report, breakdown].map((card, index) => ({state: 'completed', question: `旧问题${index}`, cards: [card]}))});
+    await click('#stats .assistant-entry');
+    assert.deepEqual(errors, []);
+    assert.equal(await log.locator('.asst-report-total strong').textContent(), '¥8.50');
+    assert.doesNotMatch(await log.innerText(), /合成隐私商户/);
+    await log.locator('.asst-follow button').last().click();
+    assert.doesNotMatch(JSON.stringify(await asks()), /合成隐私商户/);
+    assert.deepEqual(errors, []);
+    return;
+  }
   if (scenario === 'chat') {
     const turns = Array.from({length: 7}, (_, i) => ({question: '旧问' + i, state: 'completed', status: 'ok'}));
     turns[0].explanation = '旧回答 99.00 元';
@@ -159,37 +406,18 @@ async function check(browser, scenario) {
     assert.equal(await card.isVisible(), false);
     await page.fill('#asst-question', '新问题<原文>');
     await page.press('#asst-question', 'Enter');
-    const asks = () => page.evaluate(() => LedgerNative.asks);
-    assert.deepEqual(await asks(), [], '确认前不得发送');
-    await page.locator('#asst-confirm').waitFor();
-    await page.waitForFunction(() => !document.querySelector('#sheet').classList.contains('fluid-pending'));
-    const preview = await page.locator('#sheet-content').innerText();
-    for (const text of ['fake.invalid', 'fake-model', '新问题<原文>', '旧问1', '旧问6', '匿名', '笔数']) {
-      assert.ok(preview.includes(text), text);
-    }
-    assert.doesNotMatch(preview, /旧问0|失败问句|合成<店>/);
-    const stale = await page.locator('#asst-confirm').elementHandle();
-    await click('#asst-decline');
-    await stale.evaluate(button => button.click());
-    assert.deepEqual(await asks(), []);
-    assert.equal(await page.inputValue('#asst-question'), '新问题<原文>');
-    await click('#asst-send');
-    await run({model: 'changed'});
-    await click('#asst-confirm');
-    assert.deepEqual(await asks(), []);
-    await click('#asst-send');
-    turns[2].question = '历史已改';
-    await run({turns});
-    await click('#asst-confirm');
-    assert.deepEqual(await asks(), []);
+    const [[raw, question]] = await asks();
+    assert.equal(question, '新问题<原文>');
+    assert.deepEqual(JSON.parse(raw), {sessionId: 'original', question, consent: true, model: 'fake-model',
+      baseUrl: 'https://fake.invalid/v1', history: turns.slice(1, 7).map(turn => [turn.question, 'ok'])});
+    assert.equal(await page.inputValue('#asst-question'), '');
+    await click('#asst-stop');
     await click('.asst-choice');
-    await click('#asst-decline');
-    assert.equal(await page.evaluate(() => LedgerNative.choices), undefined);
-    await click('.asst-choice');
-    await click('#asst-confirm');
     const [input, field, value] = await page.evaluate(() => LedgerNative.choices);
     const approval = JSON.parse(input);
     assert.equal(approval.consent, true);
+    assert.equal(approval.choiceIndex, 6);
+    assert.doesNotMatch(input, /旧问0|失败问句|合成<店>/);
     assert.equal(approval.question, '旧问6');
     assert.deepEqual(approval.history, turns.slice(1, 7).map(turn => [turn.question, 'ok']));
     assert.deepEqual([field, value], ['merchant', '合成<店>']);
@@ -288,7 +516,6 @@ async function check(browser, scenario) {
   await click('.asst-session[data-id="other"]');
   await page.fill('#asst-question', '普通问题');
   await click('#asst-send');
-  await click('#asst-confirm');
   const [[raw, sent]] = await page.evaluate(() => LedgerNative.asks);
   assert.deepEqual(JSON.parse(raw), {sessionId: 'other', question: '普通问题', history: [], consent: true,
     model: 'fake-model', baseUrl: 'https://fake.invalid/v1'});
@@ -331,9 +558,9 @@ async function check(browser, scenario) {
 (async () => {
   const browser = await chromium.launch({executablePath: process.env.CHROMIUM_PATH});
   try {
-    const results = await Promise.allSettled(['chat', 'rounding', 'statistics', 'revision'].map(key => check(browser, key)));
+    const results = await Promise.allSettled(['chat', 'history', 'progress', 'insights', 'legacy', 'rounding', 'statistics', 'revision'].map(key => check(browser, key)));
     const failures = results.filter(result => result.status === 'rejected');
     if (failures.length) throw new AggregateError(failures.map(result => result.reason));
-    console.log('通过：离线授权预览、拒绝、两期分/笔/比例、降级、过期与迟到、会话隔离、预算与商户及分类明细。');
+    console.log('离线回归通过。覆盖普通助手授权、最近 6 轮、进度、分析卡与追问、旧报告、分期明细、统计解读独立确认与拒绝、会话隔离和过期恢复。');
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

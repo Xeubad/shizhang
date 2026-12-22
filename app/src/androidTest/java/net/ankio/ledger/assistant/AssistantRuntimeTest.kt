@@ -110,7 +110,7 @@ class AssistantRuntimeTest {
         val first = transport.requests[0].toString()
         assertTrue("first=$first", first.contains("这个月花了多少"))
         // 人设放在 config.systemInstruction，出站时必须补成 system 消息，否则模型没有规则可用。
-        assertTrue("first=$first", first.contains("你是花有谱记账应用的查账助手"))
+        assertTrue("first=$first", first.contains("你是「小拾」"))
         assertFalse("first=$first", first.contains("秘密商户"))
         assertFalse("first=$first", first.contains("私密备注"))
         assertFalse("first=$first", first.contains("123456"))
@@ -377,6 +377,39 @@ class AssistantRuntimeTest {
         assertFalse(sent.contains("987654"))
     }
 
+    @Test
+    fun confirmationCanRecoverFromAnEmptyComparison() = withStore { store ->
+        store.merge(listOf(
+            row("2026-12-02", 39900, "合成 AI 订阅"),
+            row("2026-12-03", 40000, "合成 AI 服务"),
+            row("2026-12-04", 90000, "其他商户"),
+        ))
+        val carry = JSONObject("""{"from":"2026-12-01","through":"2026-12-20","keyword":"AI","direction":"expense"}""")
+        val compare = FakeTransport.toolCall(
+            "ledger_compare", """{"baseFrom":"2026-11-01","baseThrough":"2026-11-20"}""",
+        )
+        val transport = FakeTransport(listOf(
+            compare,
+            FakeTransport.toolCall("ledger_summary", "{}", id = "call_2"),
+            FakeTransport.text("是的，12 月已记账的 AI 支出合计 799 元。\n[[cards:summary]]"),
+        ))
+        val cards = mutableListOf<JSONObject>()
+        val result = runBlocking {
+            AssistantRuntime(AssistantQueryService(store, zone), transport).run(
+                "https://example.test/v1", "k", "m", "所以说我12已经花了快800在ai上？",
+                history = listOf("12 月 AI 支出有多少" to "ok"), previous = carry,
+                onCard = { cards += it },
+            )
+        }
+        val afterCompare = transport.requests[1].getJSONArray("messages")
+        val compareResult = JSONObject(afterCompare.getJSONObject(afterCompare.length() - 1).getString("content"))
+        assertEquals("no_match", compareResult.getString("status"))
+        assertEquals("ok", result.status)
+        assertTrue(result.explanation.contains("799 元"))
+        assertTrue(result.explanation.contains("无法比较"))
+        assertEquals(79900L, cards.single().getJSONObject("totals").getLong("expense"))
+    }
+
     /** 解释生成失败时，已产出的卡片仍然可用。 */
     @Test
     fun explanationFailureKeepsCard() = withStore { store ->
@@ -414,10 +447,10 @@ class AssistantRuntimeTest {
         }
         val after = store.readableDatabase.rawQuery("SELECT COUNT(*) FROM records", null).use { it.moveToFirst(); it.getInt(0) }
         assertEquals(before, after)
-        // 第一次请求里只有四个只读工具，没有写入工具。
+        // 第一次请求里只有已声明的只读工具，没有写入工具。
         val tools = transport.requests[0].getJSONArray("tools")
         val names = (0 until tools.length()).map { tools.getJSONObject(it).getJSONObject("function").getString("name") }
-        assertEquals(setOf("ledger_summary", "ledger_breakdown", "ledger_compare", "ledger_trend", "ledger_list"), names.toSet())
+        assertEquals(setOf("ledger_summary", "ledger_breakdown", "ledger_compare", "ledger_trend", "ledger_list", "ledger_insight"), names.toSet())
     }
 
     /** 并行工具调用必须逐个回 tool 消息，缺一条真实模型会认为没查到而反复重试。 */
@@ -454,5 +487,89 @@ class AssistantRuntimeTest {
         assertFalse(results.toString().contains("秘密商户"))
         assertFalse(results.toString().contains("餐饮"))
         assertFalse(results.toString().contains("detail"))
+    }
+    @Test fun duplicateQueriesStopAndPreserveOneEvidenceCard() = withStore { store ->
+        store.merge(listOf(row("2026-11-02", 4500L, "合成商户")))
+        val args = """{"from":"2026-11-01","through":"2026-11-30"}"""
+        val transport = FakeTransport((1..4).map { FakeTransport.toolCall("ledger_summary", args, "id$it") })
+        val cards = mutableListOf<JSONObject>()
+        val steps = mutableListOf<AssistantProgress>()
+        val result = runBlocking {
+            AssistantRuntime(AssistantQueryService(store, zone), transport).run(
+                "https://example.invalid/v1", "k", "m", "本月花了多少", onCard = { cards += it }, onProgress = { steps += it })
+        }
+        assertEquals(3, transport.requests.size)
+        assertEquals(1, cards.size)
+        assertEquals(1, steps.count { it.stage == "querying" })
+        assertTrue(result.error.contains("重复"))
+    }
+
+    @Test fun privateInsightReturnsLocalEvidenceOnly() = withStore { store ->
+        val transport = FakeTransport(listOf(
+            FakeTransport.toolCall("ledger_insight", """{"kind":"budget","period":"this_month"}"""),
+            FakeTransport.text("你还剩 999999 元。")))
+        val query = AssistantQueryService(store, zone).apply {
+            budgetSnapshot = { JSONObject().put("monthlyBudgetCents", 1234567).put("alertThreshold", 80).put("categories", JSONObject()) }
+        }
+        val cards = mutableListOf<JSONObject>()
+        val result = runBlocking {
+            AssistantRuntime(query, transport).run("https://example.invalid/v1", "k", "m", "这个月预算还剩多少", onCard = { cards += it })
+        }
+        assertEquals("budget", cards.single().getString("insightKind"))
+        assertEquals(cards.single().getString("explanation"), result.explanation)
+        assertFalse(result.explanation.contains("999999"))
+        assertTrue(transport.requests.none { it.toString().contains("1234567") })
+    }
+
+    @Test fun selectedCategoryCannotOverrideTheSavedScopeOrLeakItsName() = withStore { store ->
+        store.merge(listOf(row("2026-11-02", 1000, "甲店"), row("2026-12-02", 3000, "甲店"),
+            row("2026-11-03", 2000, "乙店", category = "交通"), row("2026-12-03", 2400, "乙店", category = "交通")))
+        val service = AssistantQueryService(store, zone)
+        val args = """{"kind":"attribution","from":"2026-12-01","through":"2026-12-15","baseFrom":"2026-11-01","baseThrough":"2026-11-15"}"""
+        val card = service.execute("ledger_insight", JSONObject(args)).getJSONObject("card")
+        val session = JSONObject().put("turns", org.json.JSONArray().put(JSONObject().put("state", "completed")
+            .put("status", "ok").put("cards", org.json.JSONArray().put(card))))
+        val input = JSONObject("""{"turnIndex":0,"cardIndex":0,"sectionIndex":1,"rowIndex":0,"action":"exclude"}""")
+        fun pick(action: String, question: String) = resolveInsightSelection(session, input.put("action", action), question)
+        assertEquals(null, pick("exclude", "只看这个分类"))
+        assertEquals(400L, requireNotNull(pick("exclude", "排除这项再算")).run(service)
+            .getJSONObject("card").getJSONObject("summary").getLong("delta"))
+        val only = requireNotNull(pick("only", "只看这个分类"))
+        assertEquals(2000L, only.run(service).getJSONObject("card").getJSONObject("summary").getLong("delta"))
+        input.put("category", "交通")
+        assertEquals(null, pick("only", "只看这个分类"))
+        store.merge(listOf(row("2026-12-04", 5000, "甲店")))
+        assertEquals("unavailable", only.run(service).getString("status"))
+    }
+
+    @Test fun fabricatedNumbersWithoutAnyQueryAreNeverPresentedAsVerified() = withStore { store ->
+        val transport = FakeTransport(listOf(FakeTransport.text("本月预算还剩 ９９９９ 元，共 2 笔。")))
+        val result = runBlocking {
+            AssistantRuntime(AssistantQueryService(store, zone), transport).run(
+                "https://example.invalid/v1", "k", "m", "还剩多少钱", onCard = { error("no evidence") })
+        }
+        assertTrue(result.explanation.contains("未查到"))
+        assertFalse(result.explanation.contains("９９９９"))
+    }
+
+    @Test fun differentCategoryBudgetsAreSeparateAndUnsetIsNotMarkedComplete() = withStore { store ->
+        store.merge(listOf(row("2026-12-03", 100L, "合成地铁", category = "交通"), row("2026-12-03", 400L, "合成饭店")))
+        val service = AssistantQueryService(store, zone) { LocalDate.parse("2026-12-15") }
+        service.budgetSnapshot = { JSONObject().put("categories", JSONObject().put("餐饮", 50000L)) }
+        val transport = FakeTransport(listOf(FakeTransport.toolCalls(
+            "ledger_insight" to """{"kind":"budget","category":"餐饮"}""",
+            "ledger_insight" to """{"kind":"budget","category":"交通"}""",
+        ), FakeTransport.text("我查好了")))
+        val cards = mutableListOf<JSONObject>()
+        val steps = mutableListOf<AssistantProgress>()
+        val result = runBlocking {
+            AssistantRuntime(service, transport).run("https://example.invalid/v1", "k", "m", "餐饮和交通预算分别还剩多少？",
+                onCard = { cards += it }, onProgress = { steps += it })
+        }
+        assertEquals(2, cards.size)
+        assertTrue(result.explanation.contains("496 元"))
+        assertTrue(result.explanation.contains("未设置交通月预算"))
+        assertTrue(steps.any { "checking" in it.unavailable })
+        assertFalse(transport.requests.last().toString().contains("50000"))
     }
 }

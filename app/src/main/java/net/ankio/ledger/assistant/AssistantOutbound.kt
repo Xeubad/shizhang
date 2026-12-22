@@ -7,6 +7,9 @@ import com.google.adk.kt.types.FunctionCall
 import com.google.adk.kt.types.Part
 import com.google.adk.kt.types.Schema
 import com.google.adk.kt.types.Type
+import com.google.gson.Strictness
+import com.google.gson.stream.JsonReader
+import com.google.gson.stream.JsonToken
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
@@ -21,6 +24,8 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
+import java.io.IOException
+import java.io.StringReader
 import java.net.HttpURLConnection
 import java.net.URL
 import kotlin.coroutines.coroutineContext
@@ -104,7 +109,7 @@ object AssistantOutbound {
                 .put("content", texts.joinToString("\n"))
                 .put("tool_calls", JSONArray().apply {
                     for (call in calls) put(JSONObject()
-                        .put("id", call.id ?: call.name)
+                        .put("id", requireCallId(call.id))
                         .put("type", "function")
                         .put("function", JSONObject().put("name", call.name).put("arguments", JSONObject(call.args).toString())))
                 })
@@ -118,7 +123,7 @@ object AssistantOutbound {
         val payload = toolPayload(
             result.name, result.response["status"] as? String, card,
         )
-        return JSONObject().put("role", "tool").put("tool_call_id", result.id ?: result.name)
+        return JSONObject().put("role", "tool").put("tool_call_id", requireCallId(result.id))
             .put("content", JSONObject(payload).toString())
     }
 
@@ -126,6 +131,15 @@ object AssistantOutbound {
     internal fun toolPayload(tool: String, status: String?, card: JSONObject?): Map<String, Any> {
         val safeStatus = status?.takeIf { it in toolStatuses } ?: "unavailable"
         val payload = mutableMapOf<String, Any>("status" to safeStatus)
+        if (tool == "ledger_insight") {
+            // 保留类型封套，ADK 重建请求时仍须检查分析类型，不能直接信任一份报告。
+            if (safeStatus != "ok" || card?.opt("kind") != "insight") return payload
+            val insight = card.opt("insightKind") as? String ?: return payload
+            if (insight != "attribution" && insight != "frequency") return payload
+            val summary = toolPayload("ledger_compare", "ok", card.optJSONObject("summary"))["summary"] ?: return payload
+            payload["summary"] = mapOf("kind" to "insight", "insightKind" to insight, "summary" to summary)
+            return payload
+        }
         // 本地错误可能包含澄清时选中的商户、账户或继承的条件。
         when (safeStatus) {
             "invalid_filter" -> payload["message"] = "查询条件无效，请检查条件或改用用户原话中的关键词"
@@ -246,27 +260,16 @@ object AssistantOutbound {
 
     /** 把 OpenAI 兼容响应转成 ADK 的 LlmResponse；工具调用与文本都走 Part。 */
     fun response(raw: JSONObject): LlmResponse {
-        raw.optJSONObject("error")?.let { error ->
-            return LlmResponse.builder().errorMessage(error.optString("message", "模型服务返回错误")).build()
+        if (!raw.isNull("error")) {
+            val message = raw.optJSONObject("error")?.optString("message").orEmpty()
+            return LlmResponse(errorMessage = message.ifBlank { "模型服务返回错误" })
         }
         val message = raw.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
-        val parts = mutableListOf<Part>()
-        // OpenAI 兼容响应在没有文本时把 content 设为 null，不能当成字符串 "null" 发回去。
-        message?.opt("content")?.takeIf { it != JSONObject.NULL }?.toString()?.trim()
-            ?.takeIf { it.isNotEmpty() && it != "null" }?.let { parts += Part(text = it) }
-        message?.optJSONArray("tool_calls")?.let { calls ->
-            for (i in 0 until calls.length()) {
-                val call = calls.optJSONObject(i) ?: continue
-                val fn = call.optJSONObject("function") ?: continue
-                val args = runCatching { JSONObject(fn.optString("arguments", "{}")) }.getOrDefault(JSONObject())
-                parts += Part(functionCall = FunctionCall(
-                    name = fn.optString("name"),
-                    args = args.keys().asSequence().associateWith { args.get(it) },
-                    id = call.optString("id").takeIf { it.isNotBlank() },
-                ))
-            }
-        }
-        return LlmResponse.builder().content(Content(role = "model", parts = parts)).build()
+        val text = (message?.opt("content") as? String)?.takeUnless { it.trim() == "null" }.orEmpty()
+        val calls = toolCalls(message) ?: return response(text, emptyList())
+        return response(text, List(calls.length()) { i ->
+            FunctionCallDraft().apply { append(calls.callAt(i)) }.toCall()
+        })
     }
 
     /** 流式分片里的文本增量；首片常带 content:null，不能当成字符串 "null" 显示。 */
@@ -276,42 +279,121 @@ object AssistantOutbound {
 
     /** 工具调用在流式响应里被拆成多片，只能按 index 累加后再拼回完整调用。 */
     fun accumulate(chunk: JSONObject, calls: MutableMap<Int, FunctionCallDraft>): Boolean {
-        val deltas = chunk.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("delta")
-            ?.optJSONArray("tool_calls") ?: return false
+        val message = chunk.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("delta")
+        val deltas = toolCalls(message) ?: return false
+        val seen = mutableSetOf<Int>()
         for (i in 0 until deltas.length()) {
-            val delta = deltas.optJSONObject(i) ?: continue
-            val draft = calls.getOrPut(delta.optInt("index", i)) { FunctionCallDraft() }
-            delta.optString("id").takeIf { it.isNotBlank() }?.let { draft.id = it }
-            val fn = delta.optJSONObject("function")
-            fn?.optString("name")?.takeIf { it.isNotBlank() }?.let { draft.name = it }
-            fn?.optString("arguments")?.takeIf { it.isNotEmpty() }?.let { fragment ->
-                // 少数中转站按累计方式回传参数（每片都是完整 JSON），直接追加会拼出无效参数。
-                if (fragment.startsWith("{") && runCatching { JSONObject(draft.arguments.toString()) }.isSuccess) {
-                    draft.arguments.setLength(0)
-                }
-                draft.arguments.append(fragment)
-            }
+            val delta = deltas.callAt(i)
+            val index = delta.opt("index") as? Int ?: throw AssistantProtocolException("缺少工具分片序号")
+            if (index < 0 || !seen.add(index)) throw AssistantProtocolException("工具分片序号冲突")
+            calls.getOrPut(index) { FunctionCallDraft() }.append(delta)
         }
         return true
     }
 
+    private fun toolCalls(message: JSONObject?): JSONArray? {
+        if (message == null || message.isNull("tool_calls")) return null
+        return message.optJSONArray("tool_calls") ?: throw AssistantProtocolException("工具调用格式无效")
+    }
+
+    private fun JSONArray.callAt(index: Int) = optJSONObject(index) ?: throw AssistantProtocolException("工具调用格式无效")
+
+    private fun requireCallId(id: String?): String = id?.takeIf { it.isNotBlank() && it.none(Char::isWhitespace) }
+        ?: throw AssistantProtocolException("缺少有效的工具调用标识")
+
     class FunctionCallDraft {
-        var id: String? = null
-        var name: String = ""
-        val arguments = StringBuilder()
+        private var id: String? = null
+        private var name: String? = null
+        private val arguments = StringBuilder()
+        private var invalid = false
+
+        internal fun append(delta: JSONObject) {
+            if (!delta.isNull("id")) {
+                val nextId = requireCallId(delta.opt("id") as? String)
+                if (id != null && nextId != id) throw AssistantProtocolException("工具调用标识冲突")
+                id = nextId
+            }
+            if (!delta.isNull("type") && delta.opt("type") != "function") invalid = true
+            if (delta.isNull("function")) return
+            val fn = delta.optJSONObject("function") ?: run {
+                invalid = true
+                return
+            }
+            if (!fn.isNull("name")) {
+                val nextName = fn.opt("name") as? String
+                if (nextName.isNullOrBlank() || (name != null && name != nextName)) invalid = true
+                name = nextName
+            }
+            if (!fn.has("arguments")) return
+            val fragment = fn.opt("arguments") as? String
+            if (fragment == null) {
+                invalid = true
+                return
+            }
+            // 兼容累计式分片，已完整返回的参数只能被包含原约束的新对象覆盖。
+            if (fragment.startsWith("{") && arguments.isNotEmpty()) {
+                val previous = parseArguments(arguments.toString())
+                if (previous != null) {
+                    val next = parseArguments(fragment)
+                    if (next == null || !next.entries.containsAll(previous.entries)) invalid = true
+                    arguments.setLength(0)
+                }
+            }
+            arguments.append(fragment)
+        }
 
         fun toCall(): FunctionCall {
-            val args = runCatching { JSONObject(arguments.toString()) }.getOrDefault(JSONObject())
-            return FunctionCall(name = name, args = args.keys().asSequence().associateWith { args.get(it) }, id = id)
+            val callId = requireCallId(id)
+            val known = name?.takeIf { tool -> AssistantTools.declarations().any { it.name == tool } }
+            val args = if (invalid || known == null) null else parseArguments(arguments.toString())
+            // 未知工具也交给运行时计数和回送 invalid_filter。缺少必填 kind 且含非法字段，无法触发查询。
+            return FunctionCall(name = known ?: "ledger_insight", args = args ?: mapOf("_invalid" to true), id = callId)
         }
+    }
+
+    /** Android JSONObject 会接受非标准 JSON，且忽略尾随内容。工具只允许扁平对象和字符串数组。 */
+    private fun parseArguments(raw: String): Map<String, Any>? = try {
+        JsonReader(StringReader(raw)).use { reader ->
+            reader.strictness = Strictness.STRICT
+            reader.beginObject()
+            val args = mutableMapOf<String, Any>()
+            while (reader.hasNext()) {
+                val key = reader.nextName()
+                if (key in args) return null
+                args[key] = when (reader.peek()) {
+                    JsonToken.STRING -> reader.nextString()
+                    JsonToken.BOOLEAN -> reader.nextBoolean()
+                    JsonToken.NUMBER -> reader.nextString().toLongOrNull() ?: return null
+                    JsonToken.BEGIN_ARRAY -> buildList<String> {
+                        reader.beginArray()
+                        while (reader.hasNext()) {
+                            if (reader.peek() != JsonToken.STRING) return null
+                            add(reader.nextString())
+                        }
+                        reader.endArray()
+                    }
+                    else -> return null
+                }
+            }
+            reader.endObject()
+            args.takeIf { reader.peek() == JsonToken.END_DOCUMENT }
+        }
+    } catch (_: IOException) {
+        null
+    } catch (_: IllegalStateException) {
+        null
     }
 
     /** 流式结束后把累计文本和工具调用拼成一次完整响应，ADK 只看到普通的一次模型返回。 */
     fun response(text: String, calls: List<FunctionCall>): LlmResponse {
         val parts = mutableListOf<Part>()
         text.trim().takeIf { it.isNotEmpty() }?.let { parts += Part(text = it) }
-        calls.forEach { parts += Part(functionCall = it) }
-        return LlmResponse.builder().content(Content(role = "model", parts = parts)).build()
+        val seen = mutableSetOf<String>()
+        for (call in calls) {
+            if (!seen.add(requireCallId(call.id))) throw AssistantProtocolException("工具调用标识重复")
+            parts += Part(functionCall = call)
+        }
+        return LlmResponse(content = Content(role = "model", parts = parts))
     }
 }
 
@@ -394,12 +476,21 @@ class HttpAssistantTransport(private val timeoutMs: Int = 30_000) : AssistantTra
             connection.inputStream.bufferedReader().use { reader ->
                 while (true) {
                     val line = reader.readLine() ?: break
+                    // 有些服务以 HTTP 200 返回普通 JSON 错误体，不能将鉴权错误误判为空流。
+                    if (line.trimStart().startsWith("{")) {
+                        val raw = runCatching { JSONObject(line + "\n" + reader.readText()) }.getOrNull()
+                        if (raw != null && !raw.isNull("error")) emit(raw)
+                        break
+                    }
                     if (!line.startsWith("data:")) continue
                     val data = line.removePrefix("data:").trim()
                     if (data == "[DONE]") break
                     if (data.isEmpty()) continue
-                    // 心跳或非 JSON 的行直接跳过，避免一行坏数据中断整段回复。
-                    runCatching { JSONObject(data) }.getOrNull()?.let { emit(it) }
+                    // 跳过损坏的分片可能会把带有筛选条件的调用拼成合法的空对象。
+                    val chunk = runCatching { JSONObject(data) }.getOrElse {
+                        throw AssistantProtocolException("模型服务返回的流式数据无效")
+                    }
+                    emit(chunk)
                 }
             }
         }

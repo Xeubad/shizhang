@@ -238,6 +238,34 @@
 .asst-report-row:active,.asst-report-open:active{background:#eceef1}
 .asst-report-row:focus-visible,.asst-report-open:focus-visible{outline:2px solid #16866c;outline-offset:2px}
 
+/* 实际运行阶段和核对项共用当前主题，不依赖颜色传达状态。 */
+.asst-progress{display:flex;flex-direction:column;gap:4px;color:var(--muted);font-size:.84rem;line-height:1.55}
+.asst-progress strong{color:var(--accent);font-size:.94rem;font-weight:600}
+.asst-question{overflow-wrap:anywhere}
+.asst-insight{gap:10px;min-width:0;border:1px solid var(--line);background:var(--surface);color:var(--ink);
+  font-size:.9rem;line-height:1.5;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.asst-insight h2,.asst-insight h3{margin:0;line-height:1.5}
+.asst-insight h2{font-size:1.02rem}
+.asst-insight h3{font-size:.86rem;font-weight:600}
+.asst-insight small{display:block;color:var(--muted);font-size:.8rem}
+.asst-insight-section{border-top:1px solid var(--line);padding-top:10px}
+.asst-insight-row{padding:8px 0 0}
+.asst-insight-row+.asst-insight-row{border-top:1px dashed var(--line);margin-top:8px}
+.asst-insight-line{display:flex;align-items:baseline;justify-content:space-between;gap:2px 12px;flex-wrap:wrap}
+.asst-insight-line strong{margin-left:auto;text-align:right;font-weight:600}
+.asst-insight .asst-trend-bar{display:block;position:relative;overflow:visible;height:5px;margin:7px 0;background:var(--soft)}
+.asst-insight .asst-trend-bar::before{content:'';position:absolute;left:50%;top:-2px;width:1px;height:9px;background:var(--muted)}
+.asst-insight .asst-trend-bar i{position:absolute;left:50%;background:var(--danger)}
+.asst-insight .asst-trend-bar.is-less i{left:auto;right:50%;background:var(--stats-income,#16866c)}
+.asst-insight-links,.asst-insight-actions,.asst-report-update{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center}
+.asst-insight button,.asst-report-update button{min-height:40px;max-width:100%;padding:5px 2px;border:0;
+  border-radius:9px;background:transparent;color:var(--accent);font:inherit;font-weight:600;font-size:.81rem;white-space:normal}
+.asst-insight-actions button,.asst-report-update button{padding:6px 10px;background:var(--soft)}
+.asst-insight button:active,.asst-report-update button:active{background:var(--selected)}
+.asst-insight button:focus-visible,.asst-report-update button:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.asst-insight button:disabled{opacity:.6}
+.asst-report-update{justify-content:space-between;color:var(--muted);font-size:.86rem}
+
 /* 输入区：单行输入 + 实心按钮，和入口按钮同一语言。 */
 /* 固定在 flex 列尾部，不再靠 sticky 悬空。 */
 .asst-composer{flex:0 0 auto;display:flex;gap:8px;align-items:flex-end;padding:8px 0 0}

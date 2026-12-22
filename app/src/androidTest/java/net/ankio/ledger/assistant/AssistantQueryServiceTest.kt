@@ -552,6 +552,10 @@ class AssistantQueryServiceTest {
         ).getJSONObject("card")
         assertEquals(20, list.getJSONArray("rows").length())
         assertEquals(20, list.getInt("count"))
+        assertTrue(list.getBoolean("hasMore"))
+        val exact = service.execute("ledger_list", JSONObject().put("from", "2026-11-01").put("through", "2026-11-20"))
+            .getJSONObject("card")
+        assertFalse(exact.getBoolean("hasMore"))
         val summary = service.execute(
             "ledger_summary",
             JSONObject().put("from", "2026-11-01").put("through", "2026-11-30"),
@@ -710,6 +714,243 @@ class AssistantQueryServiceTest {
         val carry = first.getJSONObject("card").getJSONObject("detail").getJSONObject("carry")
         val second = service.execute("ledger_summary", JSONObject(), previous = carry)
         assertEquals(1000L, second.getJSONObject("card").getJSONObject("totals").getLong("expense"))
+    }
+
+    private fun JSONObject.insightRows(): List<JSONObject> {
+        val sections = getJSONArray("sections")
+        return (0 until sections.length()).flatMap { i ->
+            val rows = sections.getJSONObject(i).getJSONArray("rows")
+            (0 until rows.length()).map { rows.getJSONObject(it) }
+        }
+    }
+
+    @Test fun attributionReconcilesBothPeriodsAndCarriesTheSameBaseline() = withStore { store ->
+        store.merge(List(10) { row("2026-11-03", 3000, "合成餐厅", "餐饮/三餐") } +
+            List(16) { row("2026-12-02", 3000, "合成餐厅", "餐饮/三餐") } + listOf(
+                row("2026-11-01", 5000, category = "购物"), row("2026-11-01", 65000, category = "住宿"),
+                row("2026-11-30", 99999), row("2026-12-01", 12000, category = "交通"),
+                row("2026-12-01", 65000, category = "住宿"), row("2026-12-01", 99999, state = RecordState.REVIEW),
+            ))
+        val service = AssistantQueryService(store, zone) { LocalDate.parse("2026-12-15") }
+        val args = JSONObject().put("kind", "attribution").put("baseline", "previous_period")
+        val card = service.execute("ledger_insight", args).getJSONObject("card")
+        assertEquals("insight", card.getString("kind"))
+        assertEquals(1, card.getInt("schemaVersion"))
+        val summary = card.getJSONObject("summary")
+        assertEquals(125000L, summary.getLong("current"))
+        assertEquals(25000L, summary.getLong("delta"))
+        assertFalse(summary.toString().contains("合成餐厅"))
+        assertFalse(summary.toString().contains("餐饮"))
+        val groups = card.insightRows().filter { it.has("category") && it.has("delta") }
+        assertEquals(listOf(18000L, 12000L, -5000L), groups.map { it.getLong("delta") })
+        for (item in groups) {
+            val periods = item.getJSONArray("periods")
+            assertEquals(2, periods.length())
+            for (i in 0 until periods.length()) {
+                val period = periods.getJSONObject(i)
+                val result = service.reportRecords(period.getJSONObject("detail"), period.getString("category"), 0, 0)
+                assertEquals(period.getLong("amount"), result.getLong("amount"))
+                assertEquals(period.getLong("count"), result.getLong("count"))
+            }
+        }
+        val carry = card.getJSONObject("detail").getJSONObject("carry")
+        val excluded = service.execute("ledger_insight", JSONObject().put("kind", "attribution").put("exclude", JSONArray().put("交通")), carry)
+        assertEquals(13000L, excluded.getJSONObject("card").getJSONObject("summary").getLong("delta"))
+        val frequency = service.execute("ledger_insight", JSONObject().put("kind", "frequency").put("category", "餐饮"), carry)
+            .getJSONObject("card")
+        val text = frequency.getString("explanation")
+        assertTrue(text.contains("10 笔") && text.contains("16 笔") && text.contains("30 元"))
+    }
+
+    @Test fun previousPeriodDistinguishesNewCategoryFromMissingHistoryAndExplainsNetDecline() = withStore { store ->
+        store.merge(listOf(row("2026-11-01", 5000, category = "交通"), row("2026-12-01", 3000, category = "餐饮")))
+        val service = AssistantQueryService(store, zone) { LocalDate.parse("2026-12-15") }
+        val args = JSONObject().put("kind", "attribution").put("baseline", "previous_period")
+        val card = service.execute("ledger_insight", args).getJSONObject("card")
+        assertEquals(-2000L, card.getJSONObject("summary").getLong("delta"))
+        assertTrue(card.getString("explanation").contains("交通减少 50 元"))
+        val food = card.insightRows().single { it.optString("category") == "餐饮" }
+        val carry = card.getJSONObject("detail").getJSONObject("carry")
+        val only = InsightSelection(carry, "餐饮", food.getJSONArray("periods"), true).run(service).getJSONObject("card")
+        val summary = only.getJSONObject("summary")
+        assertEquals(0L, summary.getLong("base"))
+        assertEquals(3000L, summary.getLong("delta"))
+        assertFalse(summary.has("ratio"))
+        val base = only.insightRows().single { it.optString("label") == "基期" }
+        assertEquals(0, base.getInt("count"))
+        assertEquals(0, service.reportRecords(base.getJSONObject("detail"), null, 0, 0).getInt("count"))
+        val empty = service.execute("ledger_insight", JSONObject().put("kind", "attribution")
+            .put("baseFrom", "2026-10-01").put("baseThrough", "2026-10-15"), carry).getJSONObject("card")
+        assertEquals("insufficient_history", empty.getString("reason"))
+        assertFalse(empty.getJSONObject("summary").has("delta"))
+    }
+
+    @Test fun monthlyInsightKeepsActualBaseDetailsAndMissingHistory() = withStore { store ->
+        val service = AssistantQueryService(store, zone) { LocalDate.parse("2026-03-31") }
+        store.merge(listOf(row("2026-01-03", 100), row("2026-02-28", 200), row("2026-03-01", 300)))
+        fun card() = service.execute("ledger_insight", JSONObject().put("kind", "attribution")).getJSONObject("card")
+        val partial = card()
+        assertFalse(partial.getJSONObject("summary").has("delta"))
+        assertTrue(partial.getString("explanation").contains("不足"))
+        store.merge(listOf(row("2025-12-01", 100)))
+        val full = card()
+        assertEquals(167L, full.getJSONObject("summary").getLong("delta"))
+        val periods = full.insightRows().first { it.optString("category") == "餐饮" }.getJSONArray("periods")
+        assertEquals(4, periods.length())
+        assertEquals("2026-02-28", periods.getJSONObject(1).getJSONObject("detail").getString("through"))
+        for (i in 0..3) {
+            val item = periods.getJSONObject(i)
+            val details = service.reportRecords(item.getJSONObject("detail"), "餐饮", 0, 0)
+            assertEquals(item.getLong("amount"), details.getLong("amount"))
+        }
+    }
+
+    @Test fun budgetRejectsPartialViewsAndForecastExcludesToday() = withStore { store ->
+        store.merge(listOf(row("2026-11-01", 100000), row("2026-11-11", 25000, category = "交通")))
+        val service = AssistantQueryService(store, zone) { LocalDate.parse("2026-11-11") }
+        val config = JSONObject().put("monthlyBudgetCents", 200000).put("alertThreshold", 80)
+            .put("categories", JSONObject().put("交通", 20000))
+        service.budgetSnapshot = { config }
+        val before = store.all() to config.toString()
+        fun budget(extra: JSONObject = JSONObject()) = service.execute("ledger_insight", extra.put("kind", "budget"))
+        assertTrue(budget().getJSONObject("card").getString("explanation").contains("750 元"))
+        assertTrue(budget(JSONObject().put("category", "交通")).getJSONObject("card").getString("explanation").contains("超出 50 元"))
+        assertTrue(budget(JSONObject().put("category", "餐饮")).getJSONObject("card").getString("explanation").contains("未设置"))
+        assertEquals("unsupported", budget(JSONObject().put("tags", JSONArray().put("旅行"))).getString("status"))
+        val forecast = service.execute("ledger_insight", JSONObject().put("kind", "forecast")).getJSONObject("card")
+        assertTrue(forecast.getString("explanation").contains("3000 元"))
+        assertEquals("2026-11-10", forecast.getString("through"))
+        assertFalse(forecast.has("summary"))
+        assertEquals(before, store.all() to config.toString())
+    }
+
+    @Test fun forecastHandlesMonthStartAndCompletedLeapMonth() = withStore { store ->
+        store.merge(listOf(row("2024-02-29", 5050), row("2024-03-01", 100)))
+        val service = AssistantQueryService(store, zone) { LocalDate.parse("2024-03-01") }
+        fun forecast(period: String) = service.execute("ledger_insight", JSONObject().put("kind", "forecast").put("period", period))
+            .getJSONObject("card")
+        val start = forecast("this_month")
+        assertEquals("insufficient_days", start.getString("reason"))
+        assertTrue(start.insightRows().isEmpty())
+        val leap = forecast("last_month")
+        assertEquals("2024-02-29", leap.getString("through"))
+        assertTrue(leap.getString("explanation").contains("实际支出 50.5 元"))
+        assertEquals(5050L, leap.insightRows().single().getLong("amount"))
+    }
+
+    @Test fun patternCandidatesUseExactLocalDetailsAndNeverModifyTheLedger() = withStore { store ->
+        val identity = net.ankio.ledger.data.TransactionIdentity("alipay", "PRIVATE-ID-123456")
+        store.merge(List(8) { row("2026-10-01", 1000) } + listOf(
+            row("2026-11-03", 12000, note = "PRIVATE-NOTE"), row("2026-11-03", 12000),
+            row("2026-11-03", 1000, state = RecordState.REVIEW).copy(reason = "疑似与已有账单重复，请核对后保存"),
+            row("2026-11-03", 1000, state = RecordState.REVIEW)
+                .copy(reason = "手动选图，请核对后确认。疑似为已退款账单的原付款页面，请核对后保存"),
+            row("2026-11-03", 1000, state = RecordState.REVIEW),
+            row("2026-11-03", 500).copy(identities = listOf(identity)),
+            row("2026-11-04", 500).copy(identities = listOf(identity)),
+            row("2026-09-02", 1599, "合成音乐商店"), row("2026-10-02", 1599, "合成音乐商店"),
+            row("2026-11-02", 1599, "合成音乐商店"),
+        ))
+        val service = AssistantQueryService(store, zone) { LocalDate.parse("2026-11-11") }
+        val before = store.all()
+        for ((kind, counts) in mapOf("anomaly" to listOf(1, 1), "recurring" to listOf(3), "duplicate" to listOf(1, 1, 2))) {
+            val card = service.execute("ledger_insight", JSONObject().put("kind", kind)).getJSONObject("card")
+            assertFalse(card.has("summary"))
+            assertFalse(card.toString().contains("PRIVATE-"))
+            assertTrue(card.getString("explanation").contains("核对"))
+            val hits = card.insightRows().filter { it.has("detail") }.map { item ->
+                val page = service.reportRecords(item.getJSONObject("detail"), null, 0, 0)
+                assertEquals(item.getLong("amount"), page.getLong("amount"))
+                page.getInt("count")
+            }
+            assertEquals(kind, counts, hits.sorted())
+        }
+        assertEquals(before, store.all())
+    }
+
+    @Test fun categoryButtonKeepsWordsInOtherCategoriesAndHandlesSlashRoots() = withStore { store ->
+        store.merge(listOf(
+            row("2026-11-01", 1000, category = "会员/通讯"),
+            row("2026-12-01", 3000, category = "会员/通讯/话费", note = "交通卡"),
+            row("2026-12-01", 1200, category = "交通/打车"),
+        ))
+        val service = AssistantQueryService(store, zone) { LocalDate.parse("2026-12-15") }
+        val previous = JSONObject().put("excludedCategory", "交通")
+        val args = JSONObject().put("kind", "attribution").put("baseFrom", "2026-11-01").put("baseThrough", "2026-11-15")
+        val card = service.execute("ledger_insight", args, previous).getJSONObject("card")
+        assertEquals(2000L, card.getJSONObject("summary").getLong("delta"))
+        assertEquals("会员/通讯", card.insightRows().single { it.has("category") }.getString("category"))
+        val saved = card.getJSONObject("detail")
+        assertEquals("交通", saved.getJSONObject("carry").getString("excludedCategory"))
+        assertEquals(3000L, service.reportRecords(saved, null, 0, 0).getLong("amount"))
+        val again = service.execute("ledger_insight", JSONObject().put("kind", "attribution"), saved.getJSONObject("carry"))
+        assertEquals(2000L, again.getJSONObject("card").getJSONObject("summary").getLong("delta"))
+        val reset = service.execute("ledger_insight", args.put("reset", true), saved.getJSONObject("carry"))
+        assertEquals(3200L, reset.getJSONObject("card").getJSONObject("summary").getLong("delta"))
+    }
+
+    @Test fun refreshedEvidenceNeverSubstitutesAnotherAnomalyAtTheSameIndex() = withStore { store ->
+        store.merge(List(8) { row("2026-10-03", 1000) } + listOf(row("2026-11-03", 12000)))
+        val service = AssistantQueryService(store, zone) { LocalDate.parse("2026-11-15") }
+        val card = service.execute("ledger_insight", JSONObject().put("kind", "anomaly")).getJSONObject("card")
+        val detail = card.insightRows().single().getJSONObject("detail")
+        store.merge(listOf(row("2026-11-04", 12000)))
+        val error = runCatching { service.reportRecords(detail, null, 0, 0) }.exceptionOrNull()
+        assertTrue(error is IllegalArgumentException)
+        assertEquals("账本已更新，请重新分析", error?.message)
+    }
+
+    @Test fun fullAggregationSurvivesCandidateCapAndCancellationOnTenThousandRows() = withStore { store ->
+        val db = store.writableDatabase
+        db.execSQL("""WITH RECURSIVE series(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM series WHERE i<10000)
+            INSERT INTO records(uid,source,origin,raw_text,received_at,amount,direction,merchant,category,occurred_at,
+                                reliable,time_explicit,state,reason,note)
+            SELECT 'synthetic-' || i,'MANUAL','test','',?,100,'EXPENSE','合成商户','餐饮',
+                   (CASE WHEN i<=1000 THEN ? ELSE ? END)+i,1,1,'POSTED','','' FROM series""",
+            arrayOf(at("2026-12-02"), at("2026-11-02"), at("2026-12-02")))
+        val service = AssistantQueryService(store, zone) { LocalDate.parse("2026-12-15") }
+        val args = JSONObject().put("kind", "anomaly")
+        val limited = service.execute("ledger_insight", args).getJSONObject("card")
+        assertEquals("too_many_samples", limited.getString("reason"))
+        assertTrue(limited.insightRows().isEmpty())
+        assertFalse(limited.has("summary"))
+        val cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
+        val thread = Thread {
+            Thread.currentThread().interrupt()
+            try { service.execute("ledger_insight", args) }
+            catch (_: java.util.concurrent.CancellationException) { cancelled.set(true) }
+        }
+        thread.start()
+        thread.join(10000)
+        assertTrue(cancelled.get())
+        assertFalse(android.os.Looper.getMainLooper() == android.os.Looper.myLooper())
+        for ((tool, params) in listOf(
+            "ledger_summary" to JSONObject().put("months", 2),
+            "ledger_insight" to JSONObject().put("kind", "attribution").put("baseline", "previous_period"),
+        )) {
+            val timings = List(10) {
+                val start = System.nanoTime()
+                val card = service.execute(tool, params).getJSONObject("card")
+                val elapsed = System.nanoTime() - start
+                if (tool == "ledger_summary") assertEquals(1000000L, card.getJSONObject("totals").getLong("expense"))
+                else assertEquals(800000L, card.getJSONObject("summary").getLong("delta"))
+                elapsed
+            }.sorted()
+            android.util.Log.i("AssistantQueryTest", "10000 rows, $tool ns median=${(timings[4] + timings[5]) / 2}, max=${timings.last()}")
+        }
+        assertEquals(10000, count(store))
+    }
+
+    @Test fun invalidInsightArgumentsNeverDefaultToAFullScan() = withStore { store ->
+        val service = AssistantQueryService(store, zone)
+        for (args in listOf(
+            JSONObject(), JSONObject().put("kind", "unknown"), JSONObject().put("kind", "duplicate").put("days", 91),
+            JSONObject().put("kind", "budget").put("monthlyBudgetCents", 42),
+            JSONObject().put("kind", "forecast").put("baseline", "previous_period"),
+            JSONObject().put("kind", "frequency").put("baseFrom", "2026-10-01"),
+            JSONObject().put("kind", "anomaly").put("recordIds", JSONArray().put(1)),
+            JSONObject().put("kind", "attribution").put("days", 2).put("period", "today"),
+        )) assertEquals(args.toString(), "invalid_filter", service.execute("ledger_insight", args).getString("status"))
     }
 
     private fun count(store: LedgerStore): Int =

@@ -21,6 +21,18 @@ class LedgerApp : Application() {
         get() = field && !MigrationGate.process.locked
         private set
 
+    override fun onLowMemory() {
+        super.onLowMemory()
+        net.ankio.ledger.ocr.LocalOcr.releaseShared()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            net.ankio.ledger.ocr.LocalOcr.releaseShared()
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         if (!store.recoverMigration()) {

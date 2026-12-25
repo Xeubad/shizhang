@@ -548,7 +548,6 @@
     </div>
     <form class="manual-body" id="manual-form">
      <div class="manual-scroll">
-     <div id="manual-quick-bar" class="lf-manual-bar" aria-label="常用记账模板与快记"></div>
      <section class="entry-amount manual-amount">
       <div class="entry-number">
        <span>
@@ -559,15 +558,17 @@
         ×
        </button>
       </div>
-      <label class="entry-note manual-merchant">
-       <input aria-label="商家" id="manual-merchant" maxlength="60" placeholder="商家或交易对象（可选）"/>
-      </label>
-      <label class="entry-note manual-note">
-       <input aria-label="备注" id="manual-note" maxlength="500" placeholder="添加备注（可选）"/>
-       <span id="manual-note-count">
-        0/500
-       </span>
-      </label>
+      <div class="manual-meta-row">
+       <label class="entry-note manual-merchant">
+        <input aria-label="商家" id="manual-merchant" maxlength="60" placeholder="商家（可选）"/>
+       </label>
+       <label class="entry-note manual-note">
+        <input aria-label="备注" id="manual-note" maxlength="500" placeholder="添加备注（可选）"/>
+        <span id="manual-note-count">
+         0/500
+        </span>
+       </label>
+      </div>
      </section>
      <button class="entry-import" onclick="pickImage()" type="button">
       <i aria-hidden="true" class="fa-solid fa-image"></i>

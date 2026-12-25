@@ -1,14 +1,14 @@
 /* 账本助手：单一强调色 + 1px 细线卡片。
    不用渐变、毛玻璃和大阴影；数字统一 tabular-nums，保证金额纵向对齐。 */
 .assistant-entry{display:inline-flex;align-items:center;gap:7px;margin:0 10px 16px;padding:9px 15px;
-  border-radius:10px;background:#16866c;color:#fff;font-size:14px;font-weight:600;letter-spacing:.2px}
+  border-radius:10px;background:var(--action,#16866c);color:var(--on-action,#fff);font-size:14px;font-weight:600;letter-spacing:.2px}
 /* 放进标题栏时（统计页右上角）不能再自带行间外边距，也不参与收缩，保证和标题同一行。 */
 .v21-header .assistant-entry{margin:0;flex:0 0 auto}
 
 /* 必须带 .mobile-active，否则会覆盖 app.css 的 .screen{display:none}，导致本页始终显示。 */
 /* 整页固定高度、只有对话区滚动，输入栏才能像聊天软件一样钉在屏幕底部。 */
 .screen-assistant.mobile-active{display:flex;flex-direction:column;gap:12px;height:100%;overflow:hidden;
-  background:#fff;padding:14px 16px max(10px,env(safe-area-inset-bottom))}
+  background:var(--page,#fff);color:var(--ink,#15181d);padding:14px 16px max(10px,env(safe-area-inset-bottom))}
 /* 设置面板展开时没有对话可钉，退回整页滚动，避免配置项被裁掉。 */
 .screen-assistant.mobile-active.setup-open{height:auto;min-height:100%;overflow-y:auto}
 /* 顶部标题与会话条不参与收缩，否则会被日志区挤扁。 */
@@ -16,7 +16,7 @@
 /* 聊天页的标题是导航不是主视觉：压到一行，把空间让给对话。 */
 .screen-assistant .v21-header{padding:0 0 2px;min-height:0}
 .screen-assistant .v21-header h1{font-size:21px;font-weight:700;letter-spacing:0;margin:0 0 1px}
-.screen-assistant .v21-header .subtitle{font-size:12.5px;color:#9aa1ab;letter-spacing:0;line-height:1.5}
+.screen-assistant .v21-header .subtitle{font-size:12.5px;color:var(--muted,#9aa1ab);letter-spacing:0;line-height:1.5}
 
 /* 顶部操作：文字按钮，不抢标题。 */
 .asst-header-actions{display:flex;gap:2px;align-items:center}
@@ -44,25 +44,25 @@
 .asst-warn{margin:0;padding:12px 13px;border-radius:12px;background:var(--soft,#fff8ea);color:var(--muted,#6d5637);
   font-size:12.5px;line-height:1.65;border:1px solid var(--line,#f2e3c6)}
 .asst-warn strong{color:var(--ink,#3c3028)}
-.asst-field{display:flex;flex-direction:column;gap:7px;font-size:13px;color:#5b6472}
+.asst-field{display:flex;flex-direction:column;gap:7px;font-size:13px;color:var(--muted,#5b6472)}
 .asst-field input[type=text],.asst-field input:not([type]){padding:10px 12px;border-radius:9px;
-  border:1px solid #e0e3e8;background:#fff;font-size:14px;color:#15181d}
-.asst-field input:focus{outline:none;border-color:#16866c;box-shadow:0 0 0 3px #16866c1a}
+  border:1px solid var(--line,#e0e3e8);background:var(--soft,#fff);font-size:14px;color:var(--ink,#15181d)}
+.asst-field input:focus{outline:none;border-color:var(--accent,#16866c);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent,#16866c) 18%,transparent)}
 .asst-address{margin:0;overflow-wrap:anywhere}
-.asst-field input[type=checkbox]{flex:none;width:17px;height:17px;margin-right:9px;vertical-align:-3px;accent-color:#16866c}
+.asst-field input[type=checkbox]{flex:none;width:17px;height:17px;margin-right:9px;vertical-align:-3px;accent-color:var(--action,#16866c)}
 .asst-field:has(input[type=checkbox]){min-height:44px;flex-direction:row;align-items:center;font-size:.875rem;color:var(--ink)}
 .asst-field:has(input:disabled){color:var(--muted)}
 .asst-actions{display:flex;flex-wrap:wrap;gap:8px;padding-top:2px}
-.asst-actions button{padding:9px 13px;border-radius:9px;border:1px solid #e0e3e8;background:#fff;
-  color:#39404c;font-size:13px;font-weight:500}
-.asst-actions button:first-child{background:#16866c;border-color:#16866c;color:#fff}
-.asst-actions button:active{background:#f2f4f6}
+.asst-actions button{padding:9px 13px;border-radius:9px;border:1px solid var(--line,#e0e3e8);background:var(--soft,#fff);
+  color:var(--ink,#39404c);font-size:13px;font-weight:500}
+.asst-actions button:first-child{background:var(--action,#16866c);border-color:var(--action,#16866c);color:var(--on-action,#fff)}
+.asst-actions button:active{background:var(--selected,#f2f4f6)}
 
 /* 对话历史：抽屉里竖向排列，和聊天产品的会话列表一致，会话多了也不挤。 */
 #asst-history{position:fixed;top:auto;left:0;right:0;bottom:0;margin:0 auto;width:100%;max-width:560px;
   max-height:70vh;border:0;border-radius:22px 22px 0 0;
   padding:18px 16px max(18px,env(safe-area-inset-bottom));
-  background:#fff;z-index:60;overflow:hidden;box-shadow:0 -18px 40px #15181d1a}
+  background:var(--surface,#fff);color:var(--ink,#15181d);z-index:60;overflow:hidden;box-shadow:0 -18px 40px #15181d1a}
 #asst-history::backdrop{background:#15181d4d}
 /* dialog 默认隐藏，只有 open 时才铺成纵向列表。 */
 #asst-history[open]{display:flex;flex-direction:column;gap:8px}

@@ -598,7 +598,7 @@ const LedgerFeatures = (() => {
     bar.innerHTML = `
       <button type="button" class="lf-tpl-chip is-ai" id="lf-manual-ai-btn"><i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>一句话快记</button>
       ${list.map((t) => `<button type="button" class="lf-tpl-chip" data-tpl-id="${esc(t.id)}">
-        <span>${esc(t.name)}</span>
+        <span>${esc(t.name || t.label || '')}</span>
         ${t.amountCents > 0 ? `<small>¥${fmt(t.amountCents)}</small>` : ''}
       </button>`).join('')}
       <button type="button" class="lf-tpl-chip is-manage" id="lf-manual-tpl-manage"><i class="fa-solid fa-sliders" aria-hidden="true"></i>管理模板</button>`;
@@ -622,8 +622,11 @@ const LedgerFeatures = (() => {
     if (data.amountCents > 0 && el('manual-amount')) {
       el('manual-amount').value = (Number(data.amountCents) / 100).toFixed(2).replace(/\.00$/, '');
     }
+    if (el('manual-merchant')) {
+      el('manual-merchant').value = data.merchant || '';
+    }
     if (el('manual-note')) {
-      const noteText = data.note || data.merchant || data.name || '';
+      const noteText = el('manual-merchant') ? (data.note || '') : (data.note || data.merchant || data.name || '');
       el('manual-note').value = noteText;
       if (el('manual-note-count')) el('manual-note-count').textContent = `${noteText.length}/500`;
     }

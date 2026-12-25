@@ -57,8 +57,8 @@ html,body{height:100%;overscroll-behavior:none}body.native-app{background:var(--
 @media(prefers-reduced-motion:reduce){.capture-viewer{scroll-behavior:auto}}
 
 /* One chronological list; swiping reveals an action but never deletes data. */
-.swipe-row{position:relative;overflow:hidden;border-bottom:1px solid #edf1f4;background:#fff}
-.swipe-row:last-child{border-bottom:0}.swipe-row>.entry{position:relative;z-index:1;background:#fff;border:0;touch-action:pan-y;transition:transform .22s cubic-bezier(.2,.8,.2,1);will-change:auto}
+.swipe-row{position:relative;overflow:hidden;border-bottom:1px solid var(--line,#edf1f4);background:transparent}
+.swipe-row:last-child{border-bottom:0}.swipe-row>.entry{position:relative;z-index:1;background:transparent;border:0;touch-action:pan-y;transition:transform .22s cubic-bezier(.2,.8,.2,1);will-change:auto}
 .swipe-row.swipe-open>.entry{transform:translateX(-80px)}
 .swipe-row.swipe-dragging>.entry{transition:none}
 .swipe-delete{position:absolute;right:0;top:0;bottom:0;width:80px;min-height:48px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:7px;background:#c74754;color:#fff;font-size:13px;visibility:hidden}
@@ -250,7 +250,7 @@ input[inputmode="decimal"]:focus,.entry-number input:focus{outline:none;box-shad
 @media(max-width:360px){.confirm-card .amount-field{--amount-size:32px}}
 
 /* Frosted modal material; the paper receipt and full pages retain their own surfaces. */
-#sheet:not(.bill-receipt-screen):not(.capture-viewer){background:color-mix(in srgb,var(--surface,#f9fcfb) 94%,transparent);backdrop-filter:blur(18px) saturate(112%);-webkit-backdrop-filter:blur(18px) saturate(112%);border:1px solid var(--line,rgba(255,255,255,.8));border-bottom:0;color:var(--ink)}
+#sheet:not(.bill-receipt-screen):not(.capture-viewer){background:color-mix(in srgb,var(--surface,#f9fcfb) 95%,transparent);backdrop-filter:blur(8px) saturate(108%);-webkit-backdrop-filter:blur(8px) saturate(108%);border:1px solid var(--line,rgba(255,255,255,.8));border-bottom:0;color:var(--ink)}
 #sheet:not(.bill-receipt-screen):not(.capture-viewer) .sheet-heading{background:transparent;color:var(--ink)}
 #sheet:not(.bill-receipt-screen)::backdrop{background:rgba(15,23,20,.28);backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px)}
 #sheet:not(.bill-receipt-screen) .report-footer{background:color-mix(in srgb,var(--soft,#f6f9f6) 88%,transparent)}
@@ -317,9 +317,9 @@ input[inputmode="decimal"]:focus,.entry-number input:focus{outline:none;box-shad
 #sheet-content .card.in-panel{background:transparent;box-shadow:none;border-radius:0;padding:0;margin:0}
 #sheet-content .card.in-panel>h2{font-size:16px;margin:0 0 6px}
 #sheet-content .card.in-panel .vision-ai-fields label{font-size:13px}
-#sheet-content .card.in-panel input,#sheet-content .card.in-panel select{background:#f5f8fa;border-color:#e3eaef}
-.sheet-footer{display:none;flex:none;gap:10px;padding:10px 22px calc(14px + env(safe-area-inset-bottom));background:#fff;border-top:1px solid #eef2f4}
+#sheet-content .card.in-panel input,#sheet-content .card.in-panel select{background:var(--soft,#f5f8fa);border-color:var(--line,#e3eaef);color:var(--ink,#101421)}
+.sheet-footer{display:none;flex:none;gap:10px;padding:10px 22px calc(14px + env(safe-area-inset-bottom));background:var(--surface,#fff);border-top:1px solid var(--line,#eef2f4)}
 #sheet.panel-mode .sheet-footer:not([hidden]){display:flex}
 .sheet-footer>*{flex:1 1 auto;display:flex;gap:10px;min-width:0}
-.sheet-footer button{flex:1 1 0;min-height:46px;border-radius:14px;border:1px solid #dbe5eb;background:#f1f7fa;font-size:14px;color:#2f4858}
-.sheet-footer button#vision-ai-save{background:#21a38a;border-color:#21a38a;color:#fff}
+.sheet-footer button{flex:1 1 0;min-height:46px;border-radius:14px;border:1px solid var(--line,#dbe5eb);background:var(--soft,#f1f7fa);font-size:14px;color:var(--ink,#2f4858)}
+.sheet-footer button#vision-ai-save{background:var(--action,#21a38a);border-color:var(--action,#21a38a);color:var(--on-action,#fff)}

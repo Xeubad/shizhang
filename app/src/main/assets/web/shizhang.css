@@ -482,6 +482,67 @@ body :is(button,input,textarea,select,summary,[tabindex]):focus-visible {
 }
 body .category-grid button:focus-visible {outline-offset: -3px}
 
+/* 我的 · 摇一摇卡片与默认类别下拉适配面板库主题 */
+#settings .shake {
+  background: var(--surface) !important;
+  border: 1px solid var(--line);
+  color: var(--ink) !important;
+}
+#settings .shake h2,
+#settings .shake p,
+#settings .shake .step,
+#settings .shake .shake-runtime {
+  color: var(--ink) !important;
+}
+#settings .shake p,
+#settings .shake .shake-runtime {
+  color: var(--muted) !important;
+}
+#settings .payment-default-category select {
+  background: var(--soft) !important;
+  color: var(--ink) !important;
+  border: 1px solid var(--line) !important;
+}
+#ledger-search:focus,
+#ledger-search:focus-visible {
+  outline: none !important;
+  box-shadow: none !important;
+}
+
+/* AI 中心、弹层表单控件与底部按钮统一跟随面板库语义变量 */
+:is(#vision-ai, #sheet-content) :is(select, input:not([type="checkbox"]):not([type="radio"]), textarea) {
+  background: var(--soft) !important;
+  color: var(--ink) !important;
+  border-color: var(--line) !important;
+}
+#sheet .sheet-footer {
+  background: var(--surface) !important;
+  border-top-color: var(--line) !important;
+}
+#sheet .sheet-footer button {
+  background: var(--soft) !important;
+  color: var(--ink) !important;
+  border-color: var(--line) !important;
+}
+#sheet .sheet-footer button#vision-ai-save,
+#sheet .sheet-footer button.primary {
+  background: var(--action) !important;
+  border-color: var(--action) !important;
+  color: var(--on-action) !important;
+}
+/* Toast 气泡与账本助手禁用按钮统一面板库对比度 */
+.toast {
+  background: var(--surface) !important;
+  color: var(--ink) !important;
+  border: 1px solid var(--line);
+}
+#asst-setup .asst-actions button:disabled {
+  background: var(--soft) !important;
+  color: var(--muted) !important;
+  border-color: var(--line) !important;
+  opacity: 0.78 !important;
+}
+
 /* 我的 · 功能总入口分组 */
 #settings .settings-groups {
   display: flex;
@@ -546,8 +607,9 @@ body .category-grid button:focus-visible {outline-offset: -3px}
   box-shadow: none;
 }
 
-/* 主页账单备注显示 */
-.record-note {
+/* 主页账单备注显示（对齐在标题下方，避免受 display:contents 影响掉到图标下面） */
+.transaction .record-note {
+  grid-column: 2 / -1;
   display: block;
   margin-top: 2px;
   font-size: 12px;
@@ -559,29 +621,117 @@ body .category-grid button:focus-visible {outline-offset: -3px}
 }
 
 /* 滚动内容和底部操作分开，系统输入法缩小可用高度时保存仍可见。 */
-#manual .manual-body {overflow: hidden;gap: 0}
-.manual-scroll {display: flex;flex: 1;flex-direction: column;min-height: 0;overflow-y: auto;overscroll-behavior: contain;gap: 6px;padding-bottom: 4px}
-#manual .manual-amount {padding: 14px 18px 12px}
-#manual .manual-merchant {margin-bottom: 6px}
-#manual .category-grid {flex: 1 1 auto;min-height: 120px;align-content: start}
-#manual-panel #manual {padding-bottom: max(6px, env(safe-area-inset-bottom))}
-#manual .entry-import {
+body.native-app #manual-panel #manual {padding-top: 10px;padding-bottom: max(8px, env(safe-area-inset-bottom)) !important}
+#manual-panel .entry-top {margin-bottom: 6px;padding: 4px 0}
+#manual .manual-body {display: flex;flex: 1;flex-direction: column;min-height: 0;overflow: hidden;gap: 0}
+.manual-scroll {display: flex;flex: 1;flex-direction: column;min-height: 0;overflow-y: auto;overscroll-behavior: contain;gap: 6px;padding-bottom: 2px}
+/* 防止顶部快捷栏、金额卡等控件被 flex 压扁裁切 */
+.manual-scroll > :not(.category-grid) {flex-shrink: 0}
+/* 手动记账日期选择弹层（适配面板库主题） */
+.manual-date-sheet {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 4px 0 6px;
+}
+.manual-date-chips {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.manual-date-chip {
+  min-height: 40px;
+  border-radius: 12px;
+  background: var(--soft);
+  border: 1px solid var(--line);
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 600;
+}
+.manual-date-chip:active {
+  background: var(--selected);
+  color: var(--accent);
+}
+.manual-date-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.manual-date-field input {
   width: 100%;
   min-height: 46px;
-  padding: 10px 14px;
-  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--soft);
+  color: var(--ink);
   font-size: 15px;
+}
+.manual-date-sheet .sheet-actions button:not(.primary) {
+  background: var(--soft) !important;
+  color: var(--ink) !important;
+  border: 1px solid var(--line) !important;
+}
+
+#manual .lf-manual-bar {flex: none;display: flex;align-items: center;gap: 8px;margin: 0;padding: 2px 0 4px;min-height: 38px;overflow-x: auto;-webkit-overflow-scrolling: touch}
+#manual .lf-tpl-chip {flex: 0 0 auto;min-height: 32px;padding: 0 11px;gap: 6px;border-radius: 999px;font-size: 12.5px;line-height: 1;display: inline-flex;align-items: center;white-space: nowrap}
+#manual .lf-tpl-chip small {font-size: 11.5px;opacity: 0.9}
+#manual .manual-amount {padding: 10px 14px 8px;margin: 0}
+#manual .manual-amount .entry-number input {min-height: 50px;height: 50px}
+/* 商家与备注并排一行，避免挤占分类区高度 */
+#manual .manual-meta-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+#manual .manual-meta-row .entry-note {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-height: 28px;
+  min-width: 0;
+}
+#manual .manual-meta-row .manual-merchant {
+  flex: 0 0 42%;
+  padding-right: 8px;
+  border-right: 1px solid var(--line);
+}
+#manual .manual-meta-row .manual-note {
+  flex: 1 1 58%;
+}
+#manual .manual-meta-row input {
+  font-size: 13px;
+  min-height: 26px;
+  padding: 0;
+  width: 100%;
+}
+#manual .manual-account-time {margin: 2px 0;gap: 8px}
+#manual .entry-import {
+  width: 100%;
+  min-height: 40px;
+  margin-top: 0;
+  padding: 6px 12px;
+  gap: 8px;
+  font-size: 14px;
   font-weight: 600;
   color: var(--accent);
   background: var(--soft);
   border: 1px solid var(--line);
-  border-radius: 15px;
+  border-radius: 14px;
 }
+#manual .category-tools {margin: 0}
+/* 单一滚动容器：分类网格自然展开，不与 .manual-scroll 嵌套滚动 */
+#manual .category-grid {flex: 1 0 auto;overflow: visible;align-content: start;padding-block: 2px 4px}
 #manual .entry-import i:last-child {margin-left: auto;font-size: 12px}
-#manual .manual-actions {flex: none;display: flex;align-items: center;gap: 10px;padding: 7px 0}
+#manual .manual-actions {flex: none;display: flex;align-items: center;gap: 10px;padding: 4px 0 2px}
 #manual-hint {color: var(--muted);font-size: 13px;max-width: 46%}
 #manual-hint:empty {display: none}
-#manual .entry-save {flex: 1;min-height: 46px;border-radius: 18px;font-weight: 700;font-size: 17px}
+#manual .entry-save {flex: 1;min-height: 44px;border-radius: 16px;font-weight: 700;font-size: 16px}
 #manual .entry-save:disabled {background: var(--soft) !important;color: var(--muted) !important;cursor: default;opacity: 1}
 #manual .entry-keyboard {
   flex: none;

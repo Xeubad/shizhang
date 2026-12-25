@@ -1,7 +1,7 @@
 /* The bill-detail presentation owns its geometry; editable fields remain canonical. */
 #record-panel.reference-record-panel{border-radius:28px 28px 0 0;background:linear-gradient(125deg,#fff,#fdfefe)}
 #record-panel.reference-record-panel .page-grip{width:53px;height:5.5px;margin:10.5px auto 0;background:#dfe2ea}
-#record-shade.reference-record-shade{background:#33405632;backdrop-filter:blur(17px);-webkit-backdrop-filter:blur(17px)}
+#record-shade.reference-record-shade{background:#33405632;backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px)}
 #record-panel #import.reference-record,#import.reference-record.mobile-active{display:flex!important}
 #record-panel #import.reference-record{overflow:visible}
 #import.reference-record{padding:0 4.2% 24px!important;flex-direction:column;gap:0;color:#18202f}

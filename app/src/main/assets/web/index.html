@@ -28,6 +28,7 @@
   <link href="payment-timing.css" rel="stylesheet"/>
   <link href="lifestyle.css" rel="stylesheet"/>
   <link href="lifestyle-settings.css" rel="stylesheet"/>
+  <link href="ui-polish.css" rel="stylesheet"/>
   <script>(function(){try{var t=localStorage.getItem('shizhang.ui.theme');document.documentElement.dataset.uiTheme=/^(shizhang|native|cobalt|pine|obsidian)$/.test(t)?t:'shizhang';}catch(_){document.documentElement.dataset.uiTheme='shizhang';}})();</script>
  </head>
  <body class="native-app">
@@ -898,6 +899,11 @@
   </div>
   <div hidden id="manual-shade"></div>
   <section hidden id="manual-panel" role="dialog" aria-modal="true" aria-label="手动记账" tabindex="-1"><div class="manual-panel-content"></div></section>
+  <script src="vendor/js/number-flow.min.js"></script>
+  <script src="vendor/js/anime.umd.min.js"></script>
+  <script src="vendor/js/floating-ui.core.umd.min.js"></script>
+  <script src="vendor/js/floating-ui.dom.umd.min.js"></script>
+  <script src="ui-polish.js"></script>
   <script src="fluid-motion.js"></script>
   <script src="panel-focus.js"></script>
   <script src="monthly-budget.js"></script>

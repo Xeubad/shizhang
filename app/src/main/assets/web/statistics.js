@@ -654,6 +654,7 @@ function drawStatisticsCategories(summary,range,direction,scope){
  $('donut-labels').innerHTML=statisticsDonutLabels(labels);
  $('chart-labels').innerHTML=visible.map((row,i)=>`<div class="legend-row"><i class="dot" style="background:${chartColors[i]}" aria-hidden="true"></i><span>${escapeText(displayName(row))}</span>${total?`<span>${percentage(row)}%</span>`:''}</div>`).join('')||'<span class="muted small">暂无分类数据</span>';
  $('ranking').innerHTML=ranked.map(row=>`<button type="button" data-ranking-category="${escapeText(row.name)}" class="category-row ranking-row">${categoryBadge(row.name,direction)}<span class="category-middle ranking-info"><span class="ranking-line"><span class="category-name">${escapeText(displayName(row))}</span>${total?`<span class="percentage">${percentage(row)}%</span>`:''}</span><span class="ranking-scale"><span class="ranking-bar" aria-hidden="true"><i style="width:${percentage(row)}%"></i></span><span class="ranking-meta">${row.count} 笔</span></span></span><span class="category-amount">${statisticsMoney(row.amount)}</span><span class="chevron" aria-hidden="true">›</span></button>`).join('')||'<div class="empty-state">本期暂无这类账单</div>';
+ if(window.UiPolish?.animateRanking)UiPolish.animateRanking($('ranking'),$('chart-labels'),`${range.from}:${range.through}:${direction}:${ranked.map(r=>r.name+':'+r.amount).join(',')}`);
  $('ranking').querySelectorAll('[data-ranking-category]').forEach((button,index)=>{
   const row=ranked[index];
   button.onclick=()=>openCategoryBreakdown(summary,row,range,direction,scope);

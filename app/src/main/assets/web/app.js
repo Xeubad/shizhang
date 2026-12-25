@@ -129,12 +129,14 @@ function render(){
  document.querySelector('#month h1').textContent=`${y}年${Number(m)}月`;
  const selected=filter==='income'?'income':'expense',direction=selected==='income'?'INCOME':'EXPENSE';
  document.querySelector('.balance-title').textContent=selected==='income'?'本月收入':'本月支出';
- document.querySelector('.balance-number').innerHTML=`<small>¥</small> ${money(total[selected])}`;
+ if(window.UiPolish?.setAmount)UiPolish.setAmount(document.querySelector('.balance-number'),total[selected]);
+ else document.querySelector('.balance-number').innerHTML=`<small>¥</small> ${money(total[selected])}`;
  $('home-count').textContent=`共 ${total[selected+'Count']??list.filter(r=>r.direction===direction).length} 笔${selected==='income'?'收入':'消费'}`;
  document.querySelector('.totals').innerHTML=`<div>收入 ¥ ${money(total.income)}</div><div>支出 ¥ ${money(total.expense)}</div>`;
  drawChart(list,new Date(),ledgerView?.summary?.days);
  const previous=localMonth(new Date(Number(y),Number(m)-2,1).getTime()),before=ledgerView?.summary?.previous?.[selected]??sums(records.filter(r=>r.state==='POSTED'&&localMonth(r.occurredAt)===previous))[selected];
  $('home-change').textContent=before?`较上月 ${total[selected]>=before?'↑':'↓'} ${Math.abs((total[selected]-before)/before*100).toFixed(0)}%`:'本月每日趋势';
+ if(window.UiPolish?.animateSummaryMeta)UiPolish.animateSummaryMeta([$('home-count'),$('home-change')],`${month}:${selected}`);
  MonthlyBudget.render(total.expense,selected==='income',month);
  const search=query.toLowerCase();
  const shown=records.filter(r=>(r.state==='POSTED'||r.state==='REVIEW')&&(query||localMonth(r.occurredAt)===month)
@@ -169,6 +171,7 @@ function renderTimeline(markup){
  template.content.querySelectorAll('.swipe-row').forEach(row=>{const previous=existing.get(row.dataset.swipeKey),html=row.outerHTML;if(previous&&previous._timelineMarkup===html)row.replaceWith(previous);else row._timelineMarkup=html});
  // Avoid detaching the touch target at all when the timeline has not changed.
  $('entries').textContent='';$('entries').appendChild(template.content);$('entries')._timelineMarkup=markup;
+ if(window.UiPolish?.animateListTransition)UiPolish.animateListTransition($('entries'),`${month}:${filter}:${query}`);
 }
 const taskNames={QUEUED:'等待识别',CAPTURING:'正在截图',RECOGNIZING:'AI 识别中',FAILED:'识别失败',NO_BILL:'未识别到账单',DUPLICATE:'已跳过重复',CANCELLED:'已停止',REVIEW:'待确认',SUCCEEDED:'已记账'};
 function recognitionRow(t){const running=['CAPTURING','QUEUED','RECOGNIZING'].includes(t.status),label=taskNames[t.status]||'识别记录';return swipeRow(`<button class="entry recognition-entry ${running?'is-recognizing':'is-failed'}" data-task="${t.id}" aria-label="${escapeText(captureName(t)||'图片识别')}，${label}"><span class="category-icon">${running?'<span class="recognition-spinner" aria-hidden="true"></span>':'<i class="fa-regular fa-image" aria-hidden="true"></i>'}</span><span class="entry-text"><span class="entry-title">${label}</span><span class="entry-subtitle">${localTime(t.createdAt).slice(11)} · ${escapeText(captureName(t)||'图片识别')}</span></span><span class="recognition-state">${running?'处理中':'未入账'}</span><span class="chevron" aria-hidden="true">›</span></button>`,t.id,true,'识别记录',running)}
@@ -781,6 +784,7 @@ function drawChart(list,now=new Date(),aggregated=null){
  const buckets=Array(8).fill(0);values.forEach((v,i)=>buckets[Math.min(7,Math.floor(i/lastDay*8))]+=v);const peak=Math.max(1,...buckets);
  $('home-bars').innerHTML=buckets.map((v,i)=>`<i style="height:${v?Math.max(6,v/peak*51):3}px;--bar-index:${i}" aria-hidden="true"></i>`).join('');
  $('home-bars').setAttribute('aria-label',`${name}${money(sum)}元，按日期分为八段`);
+ if(window.UiPolish?.animateBars)UiPolish.animateBars($('home-bars'),`${month}:${mode}:${buckets.join(',')}`);
  svg.dataset.endDay=lastDay;svg.dataset.endCents=sum;svg.dataset.maxCents=max;svg.dataset.dailyCents=JSON.stringify(cumulative);
 }
 function showTrendDetails(){

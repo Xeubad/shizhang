@@ -65,14 +65,21 @@ function renderStatisticsTrend(summary,range,metric,scope){
     <span class="stats-axis-label" aria-hidden="true">${i===0||i===buckets.length-1||i%step===0?label(bucket):''}</span></button>`).join('')}</div>
   </div></div><details class="stats-trend-values"><summary>查看趋势数值</summary>${valueTable}</details>`;
  const picked=$('stats-trend-picked');
- function select(bucket,index){
-  picked.textContent=describe(bucket,index);
+ function select(bucket,index,interactive=false){
+  const text=describe(bucket,index);
+  picked.textContent=text;
   picked.onclick=()=>drill(bucket);
   root.querySelector('.stats-chart-point.picked')?.classList.remove('picked');
-  root.querySelectorAll('[data-bucket]')[index]?.classList.add('picked');
+  const point=root.querySelectorAll('[data-bucket]')[index];
+  point?.classList.add('picked');
+  if(interactive&&point&&window.UiPolish?.showPopover){
+   const detail=series.map((key,j)=>`${mode==='cumulative'?'累计':''}${statisticsMetricNames[key]} ${statisticsMoney(plotted[index][j])}（${count(bucket,key)} 笔）`).join(' · ');
+   UiPolish.showPopover(point,StatisticsPeriod.label(bucket),detail,{placement:'top',autoHideMs:2800});
+  }
  }
+ if(window.UiPolish?.animateStatsChart)UiPolish.animateStatsChart(root,bar);
  select(active[0],buckets.indexOf(active[0]));
- bindStatisticsChartDates(root,buckets,'bucket',(bucket,index)=>{select(bucket,index);drill(bucket)},select);
+ bindStatisticsChartDates(root,buckets,'bucket',(bucket,index)=>{select(bucket,index,true);drill(bucket)},(bucket,index)=>select(bucket,index,true));
  bindStatisticsChartDates(root,buckets,'tableDate',drill);
 }
 

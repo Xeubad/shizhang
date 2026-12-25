@@ -20,7 +20,7 @@
 
 /* 顶部操作：文字按钮，不抢标题。 */
 .asst-header-actions{display:flex;gap:2px;align-items:center}
-.asst-header-actions button{padding:8px 10px;border-radius:8px;color:#5b6472;font-size:14px;font-weight:500}
+.asst-header-actions button{min-width:44px;min-height:44px;padding:6px 8px;border-radius:8px;color:var(--muted);font-size:.875rem;font-weight:500;white-space:nowrap}
 .asst-header-actions button:active{background:#5b647214}
 
 /* 设置面板：复用「我的 → AI」配置，零重复填写。 */
@@ -37,10 +37,10 @@
 .asst-shared-meta span{flex:none;font-size:12px;color:var(--muted,#64748b)}
 .asst-shared-meta b{font-size:13.5px;font-weight:700;color:var(--ink,#15181d);text-align:right;overflow-wrap:anywhere}
 .asst-shared-meta small{font-size:12px;color:var(--muted,#64748b);text-align:right;overflow-wrap:anywhere}
-.asst-primary-btn,.asst-link-btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;width:100%;
+.asst-link-btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;width:100%;
   min-height:42px;padding:9px 14px;border-radius:12px;font-size:13.5px;font-weight:600}
-.asst-primary-btn{background:var(--action,#16866c);color:var(--on-action,#fff)}
 .asst-link-btn{background:var(--surface,#fff);color:var(--accent,#16866c);border:1px solid var(--line,#dbe5eb)}
+.vision-ai-capability .asst-link-btn{width:auto;flex:none}
 .asst-warn{margin:0;padding:12px 13px;border-radius:12px;background:var(--soft,#fff8ea);color:var(--muted,#6d5637);
   font-size:12.5px;line-height:1.65;border:1px solid var(--line,#f2e3c6)}
 .asst-warn strong{color:var(--ink,#3c3028)}
@@ -50,7 +50,8 @@
 .asst-field input:focus{outline:none;border-color:#16866c;box-shadow:0 0 0 3px #16866c1a}
 .asst-address{margin:0;overflow-wrap:anywhere}
 .asst-field input[type=checkbox]{flex:none;width:17px;height:17px;margin-right:9px;vertical-align:-3px;accent-color:#16866c}
-.asst-field:has(input[type=checkbox]){min-height:48px;flex-direction:row;align-items:center;font-size:14px;color:#15181d}
+.asst-field:has(input[type=checkbox]){min-height:44px;flex-direction:row;align-items:center;font-size:.875rem;color:var(--ink)}
+.asst-field:has(input:disabled){color:var(--muted)}
 .asst-actions{display:flex;flex-wrap:wrap;gap:8px;padding-top:2px}
 .asst-actions button{padding:9px 13px;border-radius:9px;border:1px solid #e0e3e8;background:#fff;
   color:#39404c;font-size:13px;font-weight:500}
@@ -266,9 +267,16 @@
 .asst-insight button:disabled{opacity:.6}
 .asst-report-update{justify-content:space-between;color:var(--muted);font-size:.86rem}
 
-/* 输入区：单行输入 + 实心按钮，和入口按钮同一语言。 */
-/* 固定在 flex 列尾部，不再靠 sticky 悬空。 */
-.asst-composer{flex:0 0 auto;display:flex;gap:8px;align-items:flex-end;padding:8px 0 0}
+.asst-source{margin-top:2px;color:var(--muted);font-size:.77rem;line-height:1.5}
+.asst-mode-row{flex:none;display:flex;align-items:center;gap:8px;padding:3px 0 0;min-width:0}
+.asst-mode-row select{min-height:44px;max-width:100%;padding:0 8px;border:1px solid var(--line);border-radius:10px;
+  background:var(--surface);color:var(--ink);font:inherit;font-size:.85rem}
+.asst-mode-row select:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.asst-mode-row select:disabled{color:var(--muted)}
+.asst-mode-row small{min-width:0;color:var(--muted);font-size:.77rem;line-height:1.45;overflow-wrap:anywhere}
+
+/* 输入区固定在对话底部。 */
+.asst-composer{flex:0 0 auto;display:flex;gap:8px;align-items:flex-end;padding:0}
 .asst-composer textarea{flex:1 1 auto;min-width:0;resize:none;max-height:112px;padding:13px 16px;border-radius:23px;
   border:1px solid #e6e8eb;background:#fff;font-size:15px;line-height:1.45;color:#15181d;
   box-shadow:0 2px 10px #15181d08}

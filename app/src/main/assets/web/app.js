@@ -35,7 +35,7 @@ function showUndo(deletion){let bar=$('delete-undo');clearTimeout(undoTimer);if(
 function loadedTotals(){return ledgerView?.summary?.totals||sums(monthRecords())}
 function loadedCategories(type){return ledgerView?.summary?.categories?.filter(r=>r.direction===(type==='income'?'INCOME':'EXPENSE'))||categoryTotals(monthRecords().filter(r=>r.direction===(type==='income'?'INCOME':'EXPENSE')))}
 function remember(){try{native?.remember(JSON.stringify(getState()))}catch(_){}}
-function getState(){return {page,recordPanel:recordPanelOpen,manualPanel:manualOpen,shareImport,manualImport,manualReview,accountDetail:AccountExperience.state(),manualSelection:RecordExperience.state(),month,filter,billReport:BillReportUI.state(),editorBaseline,draft:draft?{...draft,...readDraft()}:null,previewUrl,manual:{amount:$('manual-amount').value,note:$('manual-note').value,type:manualType,category:manualCategory,operation:manualOperation,categories:manualCategories,operations:manualOperations},statsReimbursement,assetsHidden}}
+function getState(){return {page,recordPanel:recordPanelOpen,manualPanel:manualOpen,shareImport,manualImport,manualReview,accountDetail:AccountExperience.state(),manualSelection:RecordExperience.state(),month,filter,billReport:BillReportUI.state(),editorBaseline,draft:draft?{...draft,...readDraft()}:null,previewUrl,manual:{amount:$('manual-amount').value,merchant:$('manual-merchant')?.value||'',note:$('manual-note').value,type:manualType,category:manualCategory,operation:manualOperation,categories:manualCategories,operations:manualOperations},statsReimbursement,assetsHidden}}
 function interruptShare(){
  if(shareImport&&!shareImport.finished&&!shareImport.interrupted){
   shareImport.interrupted=true;
@@ -107,7 +107,9 @@ function itemMarkup(item){
  const r=item.record,category=categoryLabel(r.category||'其他',r.direction);
   const pending=r.state==='REVIEW',income=r.direction==='INCOME',source=captureName(r)||'手动',aiSource=['OCR','IMAGE'].includes(r.source);
  const title=r.source==='MANUAL'&&(!r.merchant||r.merchant==='未填写商户')?category:r.merchant||'待补全商户';
-  return swipeRow(`<button class="transaction entry ${pending?'ai-pending-entry':''}" ${pending?'data-pending':'data-record'}="${r.id}" aria-label="${pending?'':'编辑'}${escapeText(title)}，${pending?'待确认记账':(income?'收入':'支出')+money(r.amountCents)+'元'}，${escapeText(category)}，${escapeText(source)}">${ledgerIcon(r,pending)}<span class="record-main entry-text"><span class="record-name entry-title">${escapeText(title)}</span><span class="record-meta entry-subtitle"><span class="record-time">${localTime(r.occurredAt).slice(11)}</span><span class="record-category">${escapeText(category)}</span>${BillLabels.badge(r)}${r.isReimbursementRepayment?`<span class="tag reimbursement-received">含报销到账 ¥${money(r.reimbursementReceivedCents)}</span>`:""}<span class="tag ${aiSource?'ai':r.source==='MANUAL'?'manual':''}">${escapeText(source)}</span></span></span>${pending?'<span class="pending tag">待确认</span>':`<span class="amount entry-amount ${income?'positive':''}">${signedMoney(r.amountCents,income)}</span>`}<span class="chevron" aria-hidden="true">›</span></button>`,r.id,false,title);
+ const noteText=String(r.note||'').trim();
+ const noteHtml=noteText?`<span class="record-note">${escapeText(noteText)}</span>`:'';
+  return swipeRow(`<button class="transaction entry ${pending?'ai-pending-entry':''}" ${pending?'data-pending':'data-record'}="${r.id}" aria-label="${pending?'':'编辑'}${escapeText(title)}，${pending?'待确认记账':(income?'收入':'支出')+money(r.amountCents)+'元'}，${escapeText(category)}，${escapeText(source)}${noteText?'，备注'+escapeText(noteText):''}">${ledgerIcon(r,pending)}<span class="record-main entry-text"><span class="record-name entry-title">${escapeText(title)}</span>${noteHtml}<span class="record-meta entry-subtitle"><span class="record-time">${localTime(r.occurredAt).slice(11)}</span><span class="record-category">${escapeText(category)}</span>${BillLabels.badge(r)}${r.isReimbursementRepayment?`<span class="tag reimbursement-received">含报销到账 ¥${money(r.reimbursementReceivedCents)}</span>`:""}<span class="tag ${aiSource?'ai':r.source==='MANUAL'?'manual':''}">${escapeText(source)}</span></span></span>${pending?'<span class="pending tag">待确认</span>':`<span class="amount entry-amount ${income?'positive':''}">${signedMoney(r.amountCents,income)}</span>`}<span class="chevron" aria-hidden="true">›</span></button>`,r.id,false,title);
 }
 function dayGroupMarkup(key,items){
  const selected=filter==='income'?'income':'expense';
@@ -331,10 +333,7 @@ function drawVisionAi(){
   $('vision-ai-retries').value=String(vision.retries??1);
   $('vision-ai-toggle').setAttribute('aria-checked',String(!!vision.enabled));
   const visionEnabled=vision.visionEnabled!==false;
-  const assistantEnabled=vision.assistantEnabled!==false;
   $('vision-ai-capability').setAttribute('aria-checked',String(visionEnabled));
-  const assistantSwitch=$('vision-ai-assistant-capability');
-  if(assistantSwitch)assistantSwitch.setAttribute('aria-checked',String(assistantEnabled));
   $('vision-ai-consent').checked=!!vision.consent;
   $('vision-ai-base-url').value=vision.baseUrl||'';
   $('vision-ai-model').value=vision.model||'';
@@ -2046,7 +2045,7 @@ if(typeof LedgerFeatures!=='undefined')LedgerFeatures.init();
 $('vision-ai-provider').onchange=()=>{const provider=(visionAi?.providers||[]).find(p=>p.id===$('vision-ai-provider').value);if(provider){$('vision-ai-base-url').value=provider.baseUrl;$('vision-ai-model').value=provider.model}};
 $('vision-ai-toggle').onclick=()=>{const next=$('vision-ai-toggle').getAttribute('aria-checked')!=='true';if(next&&!$('vision-ai-consent').checked){notify('请先勾选数据发送说明');return}$('vision-ai-toggle').setAttribute('aria-checked',String(next))};
 $('vision-ai-capability').onclick=()=>{const next=$('vision-ai-capability').getAttribute('aria-checked')!=='true';$('vision-ai-capability').setAttribute('aria-checked',String(next))};
-if($('vision-ai-assistant-capability'))$('vision-ai-assistant-capability').onclick=()=>{const next=$('vision-ai-assistant-capability').getAttribute('aria-checked')!=='true';$('vision-ai-assistant-capability').setAttribute('aria-checked',String(next))};
+$('vision-ai-assistant-settings').onclick=()=>{go('assistant');AssistantScreen.showSettings()};
 if($('vision-ai-key-eye'))$('vision-ai-key-eye').onclick=()=>{const input=$('vision-ai-api-key'),shown=input.type==='text';input.type=shown?'password':'text';$('vision-ai-key-eye').innerHTML=`<i class="fa-regular fa-eye${shown?'':'-slash'}" aria-hidden="true"></i>`};
 if($('vision-ai-key-paste'))$('vision-ai-key-paste').onclick=async()=>{
  const input=$('vision-ai-api-key');
@@ -2071,9 +2070,8 @@ $('vision-ai-save').onclick=()=>{
  const noteEl=$('vision-ai-note');
  if(!native?.saveVisionAi){notify('请在 Android 应用中设置');return}
  try{
-  const assistantSwitch=$('vision-ai-assistant-capability');
-  const result=JSON.parse(native.saveVisionAi(JSON.stringify({enabled:$('vision-ai-toggle').getAttribute('aria-checked')==='true',consent:$('vision-ai-consent').checked,provider:$('vision-ai-provider').value,baseUrl:$('vision-ai-base-url').value,model:$('vision-ai-model').value,retries:Number($('vision-ai-retries').value),apiKey:$('vision-ai-api-key').value,visionEnabled:$('vision-ai-capability').getAttribute('aria-checked')==='true',assistantEnabled:assistantSwitch?assistantSwitch.getAttribute('aria-checked')==='true':true})));
-  const msg=result.ok?'已保存，视觉识别与账本助手已同步':(result.error||'保存失败');
+  const result=JSON.parse(native.saveVisionAi(JSON.stringify({enabled:$('vision-ai-toggle').getAttribute('aria-checked')==='true',consent:$('vision-ai-consent').checked,provider:$('vision-ai-provider').value,baseUrl:$('vision-ai-base-url').value,model:$('vision-ai-model').value,retries:Number($('vision-ai-retries').value),apiKey:$('vision-ai-api-key').value,visionEnabled:$('vision-ai-capability').getAttribute('aria-checked')==='true'})));
+  const msg=result.ok?'已保存模型与截图识别设置':(result.error||'保存失败');
   if(noteEl){noteEl.textContent=msg;noteEl.dataset.sticky='1'}
   notify(msg);
   if(result.ok){$('vision-ai-api-key').value='';visionFormLoaded=false;viewKey='';refresh();drawVisionAi()}
@@ -2328,7 +2326,7 @@ $('manual-form').onsubmit=e=>{
  const values=RecordExperience.manualValues();
  try{
   const result=JSON.parse(native.save(savePayload(manualOperation,{id:0,amount:$('manual-amount').value,
-   direction:manualType==='income'?'INCOME':'EXPENSE',merchant:'',category:manualCategory,
+   direction:manualType==='income'?'INCOME':'EXPENSE',merchant:($('manual-merchant')?.value||'').trim(),category:manualCategory,
    ...values,note:$('manual-note').value,confirmDuplicate:false})));
   if(!result.ok){notify(result.error||'保存失败');return}
  }catch(_){notify('保存失败，请重试');return}

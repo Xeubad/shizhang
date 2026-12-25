@@ -2,15 +2,16 @@
 const AssistantScreen = (() => {
   const bridge = window.LedgerNative;
   let snapshot = null;
+  let composerPolicyRevision = null;
   let session = null;
   let currentId = null;
   let poller = null;
   let pollDeadline = 0;
   let busy = false;
+  let visible = false;
   let progress = null;
   const insightQuestions = {only: '只看这个分类', exclude: '排除这项再算'};
   const stages = {querying: '查询账单', comparing: '对比收支', checking: '核对记录', composing: '整理说明'};
-  const historyStatuses = new Set(['ok', 'no_match', 'needs_clarification', 'invalid_filter', 'unsupported', 'unavailable']);
   // 已渲染过的轮数：轮询会重建整段 HTML，只有新增的轮次才播入场动画，避免反复闪烁。
   let renderedTurns = 0;
   // 用户手动切换后，轮询重建 HTML 时保留展开状态。
@@ -239,7 +240,8 @@ const AssistantScreen = (() => {
     let config;
     try { config = JSON.parse(bridge.assistantSnapshot()); }
     catch (_) { return analysisReady(localOnly); }
-    if (!config?.allowed) return analysisReady('请先在助手设置中授权发送对话与统计汇总。');
+    if (!config?.allowed || config.mode === 'local') return analysisReady(config?.mode === 'local'
+      ? '账本助手处于仅本机模式。' : '请先在助手设置中确认模型及统计摘要授权。');
     const {baseUrl, model} = config;
     const {metric, revision, comparison: {current, previous}} = context;
     if (![current, previous].every(slice => Number.isSafeInteger(slice.amountCents) &&
@@ -266,6 +268,11 @@ const AssistantScreen = (() => {
     confirm.onclick = () => {
       if (!confirm.isConnected || analysisId || !statisticsContext()) return;
       try {
+        const latest = JSON.parse(bridge.assistantSnapshot());
+        if (!latest.allowed || latest.mode === 'local' || latest.policyRevision !== config.policyRevision ||
+            latest.baseUrl !== baseUrl || latest.model !== model) {
+          return analysisReady('助手的设置已变化，请重新发起解读。');
+        }
         const input = {baseUrl, model, metric, revision, current, previous, consent: true};
         const result = JSON.parse(bridge.assistantAnalyze(JSON.stringify(input)));
         if (!result.ok || !result.id) return analysisReady(localOnly);
@@ -335,7 +342,7 @@ const AssistantScreen = (() => {
     const list = snapshot?.sessions || [];
     if (currentId && list.some((item) => item.id === currentId)) return currentId;
     currentId = list[0]?.id || null;
-    if (!currentId) {
+    if (!currentId && snapshot?.canUseLocal) {
       const created = JSON.parse(bridge.assistantNew());
       currentId = created.ok ? created.session.id : null;
       // 新建后重读列表，否则首次进入会显示「还没有对话」。
@@ -347,6 +354,7 @@ const AssistantScreen = (() => {
   /* ---------- 渲染 ---------- */
 
   function open() {
+    visible = true;
     clearStatistics();
     readSnapshot();
     busy = !!snapshot.runningSession;
@@ -362,6 +370,9 @@ const AssistantScreen = (() => {
   }
 
   function close() {
+    if (visible && busy) bridge.assistantCancel();
+    visible = false;
+    busy = false;
     progress = null;
     if (page !== 'stats') clearStatistics();
     stopPolling();
@@ -376,15 +387,17 @@ const AssistantScreen = (() => {
         return;
       }
       const before = busy;
+      const policyRevision = snapshot?.policyRevision;
       readSnapshot();
       const running = !!snapshot.runningSession;
       busy = running;
-      if (running || before) {
+      if (running || before || policyRevision !== snapshot.policyRevision) {
         session = currentId ? readSession(currentId) : null;
         drawList();
         drawLog();
         drawComposer();
-        scrollLatest();
+        if (policyRevision !== snapshot.policyRevision) drawSetup();
+        if (running || before) scrollLatest();
       }
       if (!running && Date.now() > pollDeadline) {
         poller = null;
@@ -491,7 +504,10 @@ const AssistantScreen = (() => {
         <button type="button" data-q="和上个月比呢">和上个月比呢</button>
         <button type="button" data-q="这个月支出按分类排行">这个月支出按分类排行</button>
       </div>`;
-      box.querySelectorAll('[data-q]').forEach((b) => (b.onclick = () => send(b.dataset.q)));
+      box.querySelectorAll('[data-q]').forEach((button) => {
+        button.disabled = busy || setupRequested || !snapshot?.canUseLocal;
+        button.onclick = () => send(button.dataset.q);
+      });
       return;
     }
     box.innerHTML = turns.map((turn, i) => renderTurn(turn, i >= renderedTurns, `${session.id}:${i}`, i)).join('');
@@ -517,23 +533,25 @@ const AssistantScreen = (() => {
     });
     // 澄清候选：点选后按原问句重跑，候选由本地提交，模型不参与选择。
     box.querySelectorAll('[data-choice-value]').forEach((button) => {
+      const index = Number(button.dataset.choiceIndex);
+      button.disabled = index !== turns.length - 1 || busy || setupRequested || !snapshot?.canUseLocal;
       button.onclick = () => {
-        const index = Number(button.dataset.choiceIndex);
-        previewChat(turns[index].question, {index, field: button.dataset.choiceField, value: button.dataset.choiceValue});
+        if (!button.isConnected || button.disabled) return;
+        const choice = {index, field: button.dataset.choiceField, value: button.dataset.choiceValue};
+        previewChat(turns[index].question, {choice});
       };
     });
     box.querySelectorAll('[data-report-records]').forEach(button => {
       button.onclick = () => {
         if (!button.isConnected) return;
-        const index = Number(button.closest('.asst-turn').dataset.turnIndex);
-        openReportRecords(JSON.parse(button.dataset.reportRecords), turns[index].question);
+        openReportRecords(JSON.parse(button.dataset.reportRecords));
       };
     });
     box.querySelectorAll('[data-insight-selection]').forEach(button => {
       button.onclick = () => {
         if (!button.isConnected) return;
         const selection = JSON.parse(button.dataset.insightSelection);
-        previewChat(insightQuestions[selection.action], null, selection);
+        previewChat(insightQuestions[selection.action], {insightSelection: selection});
       };
     });
     // 旧卡片保留原来的账单跳转，报告使用上方的精确筛选。
@@ -544,9 +562,26 @@ const AssistantScreen = (() => {
         direction: node.dataset.jumpDirection || '',
       });
     });
+    box.querySelectorAll('[data-asst-retry]').forEach(button => {
+      button.onclick = () => {
+        if (!button.isConnected) return;
+        const retryIndex = Number(button.dataset.asstRetry);
+        previewChat(turns[retryIndex].question, {retryIndex});
+      };
+    });
+    box.querySelectorAll('[data-asst-pending]').forEach(button => {
+      button.onclick = () => {
+        if (!button.isConnected) return;
+        const pendingIndex = Number(button.dataset.asstPending);
+        previewChat(turns[pendingIndex].pendingAction.question, {pendingIndex});
+      };
+    });
     // 建议追问：直接在当前会话里继续问，和空态推荐问句共用 data-q。
     box.querySelectorAll('[data-q]').forEach((button) => {
-      button.onclick = () => send(button.dataset.q);
+      button.onclick = () => { if (button.isConnected) send(button.dataset.q); };
+    });
+    box.querySelectorAll('[data-q],[data-insight-selection]').forEach(button => {
+      button.disabled = busy || setupRequested || !snapshot?.canUseLocal;
     });
   }
 
@@ -581,7 +616,7 @@ const AssistantScreen = (() => {
       if (!progressText && !explanation) notes.push({text: '正在处理…'});
     }
     else if (state === 'interrupted') notes.push({ text: '本轮已停止' });
-    else if (state === 'failed') notes.push({ text: turn.error || '查询失败，可重试', error: true });
+    else if (state === 'failed') notes.push({ text: turn.error || '本轮处理失败，可重新提问。', error: true });
     else if (status && status !== 'ok' && !explanation) notes.push({ text: statusText(status) });
     // 澄清卡：候选来自本地查询，用户点一下就把选择带回原问句。
     const choice = turn.choice;
@@ -590,23 +625,43 @@ const AssistantScreen = (() => {
           `<button type="button" class="asst-choice" data-choice-index="${index}" data-choice-field="${escapeHtml(choice.field)}" data-choice-value="${escapeHtml(candidate)}">${escapeHtml(candidate)}</button>`).join('')}</div>`
       : '';
     const followUps = followUpsFor(turn);
+    const chatFailure = state === 'failed' && turn.errorDetail === 'ChatUnavailable';
+    const latest = !busy && !setupRequested && snapshot?.canUseLocal && index === session.turns.length - 1;
+    const pending = latest && state === 'completed' && turn.pendingAction?.label && turn.pendingAction?.question
+      ? turn.pendingAction : null;
+    const retry = latest && snapshot?.canUseChatModel && chatFailure && turn.retryable === true;
+    const source = turnSource(turn, reports.some(Boolean) || stats.length > 0);
     return `<div data-turn-index="${index}" class="asst-turn${isNew ? ' is-new' : ''}">
       <div class="asst-question">${escapeHtml(turn.question || '')}</div>
       <div class="asst-answer">
         ${progressText}
         ${notes.map((note) => `<p class="asst-note${note.error ? ' is-error' : ''}">${escapeHtml(note.text)}</p>`).join('')}
         ${explanation ? `<div class="asst-note asst-md${state === 'running' ? ' is-streaming' : ''}">${renderMarkdown(explanation)}</div>` : ''}
-        ${state === 'failed' && turn.errorDetail ? `<p class="asst-diag">诊断码：${escapeHtml(turn.errorDetail)}</p>` : ''}
+        ${state === 'failed' && !chatFailure && turn.errorDetail ? `<p class="asst-diag">诊断码：${escapeHtml(turn.errorDetail)}</p>` : ''}
         ${choices}
         ${reports.join('')}
         ${stats.length ? `<div class="asst-stats">
           <button type="button" class="asst-stats-toggle" data-stats="${escapeHtml(key)}" data-local="${stats.some(card => card.localFallback)}" aria-expanded="false">查看统计 (${stats.length})</button>
           <div class="asst-stats-body" hidden>${stats.map(renderCard).join('')}</div>
         </div>` : ''}
+        ${source ? `<div class="asst-source">${source}</div>` : ''}
+        ${retry ? `<div class="asst-follow"><button type="button" data-asst-retry="${index}">再试一次</button></div>` : ''}
+        ${pending ? `<div class="asst-follow"><button type="button" data-asst-pending="${index}">${escapeHtml(pending.label)}</button></div>` : ''}
         ${followUps.length ? `<div class="asst-follow">${followUps.map((q) =>
           `<button type="button" data-q="${escapeHtml(q)}">${escapeHtml(q)}</button>`).join('')}</div>` : ''}
       </div>
     </div>`;
+  }
+
+  function turnSource(turn, hasCards) {
+    if (turn.state === 'running' || turn.state === 'interrupted') return '';
+    if (turn.source === 'model') return hasCards ? '模型协助解读' : '模型协助';
+    if (turn.source === 'local') return hasCards ? '本机计算' : '仅本机';
+    if (turn.source === 'local_partial') {
+      if (turn.status === 'ok') return '本机计算 · 模型解读未完成';
+      return turn.status === 'no_match' ? '仅本机 · 数据不足' : '仅本机 · 部分结果';
+    }
+    return '';
   }
 
   /** 建议问句只使用通用文本，不能将本地分组名称拼进对话历史。 */
@@ -623,7 +678,7 @@ const AssistantScreen = (() => {
     return list.filter(q => q !== turn.question);
   }
 
-  function openReportRecords({detail, category, count, amount}, question) {
+  function openReportRecords({detail, category, count, amount}) {
     const direction = detail.direction;
     const title = category == null ? '相关账单' : `${categoryLabel(category || '其他', direction)}账单`;
     showStatisticsDetails(title, detail, direction, category, count, amount, (beforeAt, beforeId) => {
@@ -633,13 +688,13 @@ const AssistantScreen = (() => {
         (Number.isFinite(count) && latest.count !== count));
       if (changed || latest.stale === true) {
         // 分页组件在 loadPage 返回后同步重绘弹层，再附加原报告的过期提示。
-        queueMicrotask(() => showReportUpdate(question, latest.stale === true));
+        queueMicrotask(() => showReportUpdate(latest.stale === true));
       }
       return page;
     });
   }
 
-  function showReportUpdate(question, stale) {
+  function showReportUpdate(stale) {
     const content = el('sheet-content');
     const summary = content.querySelector('.sheet-copy');
     if (!summary || !el('sheet').open) return;
@@ -649,16 +704,11 @@ const AssistantScreen = (() => {
       content.replaceChildren(summary);
     }
     summary.insertAdjacentHTML('afterend', `<div class="asst-report-update" role="status">
-      <span>账本已更新，${stale ? '请重新分析。' : '当前明细与历史报告不同。'}</span>
-      <button type="button">重新分析</button></div>`);
+      <span>账本已更新，${stale ? '可返回对话重新提问。' : '当前明细与历史报告不同。'}</span>
+      <button type="button">返回对话</button></div>`);
     summary.nextElementSibling.querySelector('button').onclick = () => {
-      const input = el('asst-question');
-      if (busy || input.disabled) return notify('请先结束当前任务或检查助手设置');
-      if (input.value.trim() && input.value.trim() !== question) return notify('请先保留或清空输入框中的草稿');
       closeSheet(false);
-      input.value = question;
-      input.focus();
-      notify('请确认问题和日期范围后发送');
+      el('asst-question').focus();
     };
   }
 
@@ -954,24 +1004,29 @@ const AssistantScreen = (() => {
   let setupRequested = false;
 
   function drawComposer() {
-    const allowed = !!snapshot?.allowed;
-    const setupOpen = !allowed || setupRequested;
+    const config = snapshot || {};
+    composerPolicyRevision = config.policyRevision;
+    const enabled = !!config.canUseLocal;
+    const setupOpen = !enabled || setupRequested;
     const input = el('asst-question');
-    const sendButton = el('asst-send');
-    const stopButton = el('asst-stop');
-    const sub = document.querySelector('#assistant .v21-header .subtitle');
-    if (sub) {
-      sub.textContent = allowed && snapshot?.model
-        ? `复用我的 AI · ${snapshot.model}`
-        : '用一句话查账，结果在本地展示';
-    }
-    if (!input) return;
+    const mode = el('asst-mode');
+    const local = config.mode === 'local';
+    mode.value = local ? 'local' : 'auto';
+    mode.disabled = !enabled || setupOpen;
+    mode.onchange = () => savePolicy(config, {mode: mode.value});
+    const allowedData = [];
+    if (config.canUseChatModel) allowedData.push('对话');
+    if (config.canSendSummary) allowedData.push('统计摘要');
+    el('asst-mode-note').textContent = !enabled ? '助手已关闭，可查看历史。'
+      : local ? '问题与账本数据在本机处理。'
+        : allowedData.length ? `${config.model || '已配置模型'} · 按需发送${allowedData.join('与')}`
+          : '当前在本机处理。';
     input.disabled = setupOpen || busy;
-    sendButton.hidden = busy;
-    stopButton.hidden = !busy;
-    sendButton.disabled = setupOpen || busy;
-    input.placeholder = allowed ? '问一句…' : '请先在「我的 → AI」配置并启用模型';
-    // 展开设置时整页可滚动，避免长地址或说明被裁掉。
+    el('asst-send').hidden = busy;
+    el('asst-stop').hidden = !busy;
+    el('asst-send').disabled = input.disabled;
+    el('asst-new').disabled = !enabled;
+    input.placeholder = enabled ? '问一句…' : '请在设置中开启账本助手';
     el('assistant').classList.toggle('setup-open', setupOpen);
   }
 
@@ -980,101 +1035,96 @@ const AssistantScreen = (() => {
     if (typeof go === 'function') go('settings');
     if (typeof openSettingsPanel === 'function') {
       if (typeof drawVisionAi === 'function') drawVisionAi();
-      openSettingsPanel('vision-ai', 'AI', '统一管理模型服务、能力开关与 Token 消耗');
+      openSettingsPanel('vision-ai', 'AI', '管理模型服务、视觉识别和 Token 用量');
     } else if (typeof go === 'function') {
       go('vision-ai');
     }
   }
 
-  function drawSetup(addressChanged = false) {
+  function showSettings() {
+    setupRequested = true;
+    readSnapshot();
+    draw();
+  }
+
+  function drawSetup() {
     const box = el('asst-setup');
-    if (!box) return;
     const config = snapshot || {};
-    let toggle = el('asst-settings');
-    if (!toggle) {
-      toggle = document.createElement('button');
-      toggle.type = 'button';
-      toggle.id = 'asst-settings';
-      toggle.textContent = '设置';
-      toggle.setAttribute('aria-controls', 'asst-setup');
-      el('asst-history-open').before(toggle);
-      toggle.onclick = () => {
-        readSnapshot();
-        setupRequested = !setupRequested;
-        drawComposer();
-        drawSetup();
-      };
-    }
-    toggle.hidden = !config.allowed;
-    box.hidden = !!config.allowed && !setupRequested;
+    const toggle = el('asst-settings');
+    box.hidden = !!config.canUseLocal && !setupRequested;
     toggle.setAttribute('aria-expanded', String(!box.hidden));
     if (box.hidden) return;
 
     const baseUrl = config.baseUrl || '';
     const model = config.model || '';
     const hasService = Boolean(baseUrl && model && config.hasApiKey && !config.apiKeyBroken);
-    const statusText = config.apiKeyBroken
-      ? 'API Key 已失效'
-      : hasService
-        ? (config.allowed ? '已就绪' : '已配置待授权')
-        : '未完成配置';
+    const statusText = config.apiKeyBroken ? 'API Key 已失效' : hasService ? '已配置' : '未配置';
+    const historyLimit = Number.isInteger(config.historyLimit) ? config.historyLimit : 6;
 
     box.innerHTML = `
+      <label class="asst-field"><input type="checkbox" id="asst-enabled" ${config.assistantEnabled ? 'checked' : ''}> 开启账本助手</label>
+      <p class="asst-warn" id="asst-disclosure">自动模式下，常用查账在本机完成。需要模型协助时，按下方授权发送本轮问题原文，并在最近 ${historyLimit} 个已完成的对话轮次内，仅回放已向同一服务发送过的问句与状态。统计摘要仅含日期、金额、笔数、收支方向和匿名分组。商户、分类名称、备注、账户、标签、截图、逐笔记录、预算与预测留在本机，主动写入本轮问题的文字按对话授权处理。</p>
+      <label class="asst-field"><input type="checkbox" id="asst-chat-consent" ${config.chatConsent ? 'checked' : ''} ${hasService || config.chatConsent ? '' : 'disabled'}> 允许向当前服务发送对话</label>
+      <label class="asst-field"><input type="checkbox" id="asst-summary-consent" ${config.summaryConsent ? 'checked' : ''} ${config.chatConsent ? '' : 'disabled'}> 允许随对话发送统计摘要</label>
       <div class="asst-shared-card">
         <div class="asst-shared-head">
-          <span class="asst-shared-badge"><i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i> 复用「我的 → AI」配置</span>
+          <span class="asst-shared-badge">模型服务</span>
           <span class="asst-shared-state${hasService ? ' is-ready' : ''}">${statusText}</span>
         </div>
         <div class="asst-shared-meta">
           <div><span>当前模型</span><b>${escapeHtml(model || '未填写模型')}</b></div>
           <div><span>服务地址</span><small class="asst-address" id="asst-service-address">${escapeHtml(baseUrl || '未配置服务地址')}</small></div>
         </div>
-        <button type="button" id="asst-open-ai" class="${hasService ? 'asst-link-btn' : 'asst-primary-btn'}">
-          <i class="fa-solid fa-sliders" aria-hidden="true"></i> ${hasService ? '前往「我的 → AI」调整模型或查看 Token' : '前往「我的 → AI」配置模型服务'}
-        </button>
+        <button type="button" id="asst-open-ai" class="asst-link-btn">前往「我的 → AI」${hasService ? '管理模型' : '配置模型'}</button>
       </div>
-      ${hasService ? `
-        <p class="asst-warn" id="asst-disclosure"><strong>会发送</strong>：本轮问题原文和最近最多 6 轮已完成的问句与状态，包括你写进问题的名称。查账时还可能发送金额、笔数、日期、收支方向和匿名分组。<br><strong>不会自动发送</strong>商户、分类名、备注、账户、标签、截图、逐笔记录、预算、预测或待核对项。</p>
-        <label class="asst-field"><input type="checkbox" id="asst-enabled" ${config.enabled ? 'checked' : ''}> 开启账本助手</label>
-        <label class="asst-field"><input type="checkbox" id="asst-consent" ${!addressChanged && config.chatConsent && config.summaryConsent ? 'checked' : ''}> 我同意向当前 AI 服务发送对话与账单统计摘要</label>
-        <div class="asst-actions">
-          <button type="button" id="asst-save">保存并启用</button>
-          <button type="button" id="asst-test">测试连接</button>
-          <button type="button" id="asst-probe">测试工具能力</button>
-        </div>
-        <p class="muted small" id="asst-test-result" role="status">${escapeHtml(config.testResult || '')}</p>` : ''}`;
+      <div class="asst-actions">
+        <button type="button" id="asst-save">保存设置</button>
+        ${config.canUseChatModel ? '<button type="button" id="asst-test">测试连接</button>' : ''}
+        ${config.canUseChatModel && config.canSendSummary ? '<button type="button" id="asst-probe">测试工具能力</button>' : ''}
+      </div>
+      <p class="muted small" id="asst-test-result" role="status">${escapeHtml(config.testResult || '')}</p>`;
     el('asst-open-ai').onclick = openSharedAiSettings;
-    if (hasService) {
-      el('asst-save').onclick = () => saveSetup(baseUrl, model);
-      el('asst-test').onclick = () => test(false);
-      el('asst-probe').onclick = () => test(true);
-    }
+    el('asst-chat-consent').onchange = (event) => {
+      const summary = el('asst-summary-consent');
+      summary.disabled = !event.currentTarget.checked;
+      if (summary.disabled) summary.checked = false;
+    };
+    el('asst-save').onclick = () => savePolicy(config, {
+      enabled: el('asst-enabled').checked,
+      chatConsent: el('asst-chat-consent').checked,
+      summaryConsent: el('asst-summary-consent').checked,
+    }, true);
+    if (el('asst-test')) el('asst-test').onclick = () => test(false);
+    if (el('asst-probe')) el('asst-probe').onclick = () => test(true);
   }
 
-  /* ---------- 交互 ---------- */
-
-  function saveSetup(baseUrl, model) {
-    const agreed = !!el('asst-consent')?.checked;
+  function savePolicy(config, changes, fromSetup = false) {
     const result = JSON.parse(bridge.saveAssistant(JSON.stringify({
-      enabled: !!el('asst-enabled')?.checked,
-      chatConsent: agreed,
-      summaryConsent: agreed,
-      model: model || snapshot?.model || '',
-      baseUrl,
+      enabled: !!config.assistantEnabled,
+      mode: config.mode || 'auto',
+      chatConsent: !!config.chatConsent,
+      summaryConsent: !!config.summaryConsent,
+      model: config.model || '',
+      baseUrl: config.baseUrl || '',
+      policyRevision: config.policyRevision,
+      ...changes,
     })));
+    readSnapshot();
     if (result.ok === false) {
-      if (result.addressChanged) {
-        readSnapshot();
-        setupRequested = true;
-        drawComposer();
-        drawSetup(true);
-      }
-      if (el('asst-test-result')) el('asst-test-result').textContent = result.error || '保存失败';
+      if (result.addressChanged || config.policyRevision !== snapshot.policyRevision) draw();
+      else drawComposer();
+      const message = result.error || '保存失败';
+      const status = fromSetup && el('asst-test-result');
+      if (status) status.textContent = message;
+      else notify(message);
       return;
     }
-    setupRequested = false;
-    readSnapshot();
+    if (fromSetup) setupRequested = false;
+    busy = !!snapshot.runningSession;
+    ensureSession();
+    session = currentId ? readSession(currentId) : null;
     draw();
+    if (!fromSetup) scrollLatest();
   }
 
   function test(withTools) {
@@ -1092,53 +1142,61 @@ const AssistantScreen = (() => {
 
   function send(question) {
     const text = (question ?? el('asst-question').value).trim();
-    if (!text || busy) return;
-    if (!currentId) ensureSession();
-    previewChat(text);
+    if (!text || busy || setupRequested) return;
+    if (!currentId && ensureSession()) session = readSession(currentId);
+    previewChat(text, {keepDraft: question !== undefined});
   }
 
-  function chatPreview(question, choice, insightSelection) {
+  function chatApproval(question, {choice, insightSelection, retryIndex, pendingIndex}) {
     const config = readSnapshot();
-    if (!config.allowed || config.runningSession || !currentId) return null;
+    if (!config.canUseLocal || config.runningSession || !currentId || typeof config.policyRevision !== 'string' ||
+        config.policyRevision !== composerPolicyRevision) return null;
     const current = readSession(currentId);
-    if (!current) return null;
+    if (!current || typeof current.sessionRevision !== 'string' || current.id !== session?.id ||
+        current.sessionRevision !== session.sessionRevision) return null;
     const turns = current.turns || [];
     if (choice) {
       const source = turns[choice.index];
-      if (source?.question !== question || source.choice?.field !== choice.field ||
-          !source.choice.candidates.includes(choice.value)) return null;
+      if (choice.index !== turns.length - 1 || source?.question !== question || source.choice?.field !== choice.field ||
+          !source.choice.candidates?.includes(choice.value)) return null;
     }
     if (insightSelection) {
       const {turnIndex, cardIndex, sectionIndex, rowIndex, action} = insightSelection;
       const source = turns[turnIndex];
       const card = source?.cards?.[cardIndex];
       const row = card?.sections?.[sectionIndex]?.rows?.[rowIndex];
-      if (!selectableCategory(source, card, row) || question !== insightQuestions[action] ||
-          JSON.stringify(card) !== JSON.stringify(session?.turns?.[turnIndex]?.cards?.[cardIndex])) return null;
+      if (!selectableCategory(source, card, row) || question !== insightQuestions[action]) return null;
     }
-    const limit = Number.isInteger(config.historyLimit) ? Math.min(6, Math.max(0, config.historyLimit)) : 6;
-    const history = [];
-    for (let i = turns.length - 1; i >= 0 && history.length < limit; i--) {
-      const turn = turns[i];
-      if (turn.state !== 'completed' || typeof turn.question !== 'string' || !turn.question.trim()) continue;
-      const status = turn.status ?? 'ok';
-      history.unshift([turn.question, historyStatuses.has(status) ? status : 'unavailable']);
+    if (retryIndex !== undefined) {
+      const turn = turns[retryIndex];
+      if (!config.canUseChatModel || retryIndex !== turns.length - 1 || turn?.question !== question ||
+          turn.state !== 'failed' || turn.errorDetail !== 'ChatUnavailable' || turn.retryable !== true) return null;
     }
-    return {sessionId: currentId, question, history, consent: true, model: config.model, baseUrl: config.baseUrl,
-      ...(choice ? {choiceIndex: choice.index} : {}), ...(insightSelection ? {insightSelection} : {})};
+    if (pendingIndex !== undefined && (pendingIndex !== turns.length - 1 ||
+        turns[pendingIndex]?.pendingAction?.question !== question)) return null;
+    return {sessionId: currentId, question, policyRevision: config.policyRevision, sessionRevision: current.sessionRevision,
+      ...(choice ? {choiceIndex: choice.index} : {}), ...(insightSelection ? {insightSelection} : {}),
+      ...(retryIndex !== undefined ? {retryIndex} : {})};
   }
 
-  function previewChat(question, choice, insightSelection) {
-    if (busy || !question) return;
+  function previewChat(question, action = {}) {
+    if (busy || setupRequested || !question) return;
     if (question.length > 500) return notify('问题请控制在 500 字以内');
-    const preview = chatPreview(question, choice, insightSelection);
-    if (!preview) return notify('请检查助手设置和当前会话后重试');
-    const approval = JSON.stringify(preview);
+    const payload = chatApproval(question, action);
+    if (!payload) {
+      busy = !!snapshot?.runningSession;
+      session = currentId ? readSession(currentId) : null;
+      draw();
+      return notify('助手设置或当前对话已变化，请重试');
+    }
+    const {choice, insightSelection, retryIndex, pendingIndex, keepDraft} = action;
+    const approval = JSON.stringify(payload);
     const result = JSON.parse(choice ? bridge.assistantChoose(approval, choice.field, choice.value)
       : bridge.assistantAsk(approval, question));
     if (result.ok === false) return notify(result.error || '发送失败');
     const input = el('asst-question');
-    if (!choice && !insightSelection && input.value.trim() === question) input.value = '';
+    if (!keepDraft && !choice && !insightSelection && retryIndex === undefined && pendingIndex === undefined &&
+        input.value.trim() === question) input.value = '';
     busy = true;
     session = readSession(currentId);
     drawLog();
@@ -1163,7 +1221,7 @@ const AssistantScreen = (() => {
     if (busy) stop();
     currentId = created.session.id;
     renderedTurns = 0;
-    session = created.session;
+    session = readSession(currentId);
     readSnapshot();
     draw();
     closeHistory();
@@ -1196,6 +1254,7 @@ const AssistantScreen = (() => {
       }
       closeSheet();
       readSnapshot();
+      session = readSession(currentId);
       drawList();
       notify('已重命名');
     };
@@ -1254,6 +1313,11 @@ const AssistantScreen = (() => {
   }
 
   function bind() {
+    el('asst-settings').onclick = () => {
+      setupRequested = !setupRequested;
+      readSnapshot();
+      draw();
+    };
     el('asst-send').onclick = () => send();
     el('asst-stop').onclick = stop;
     el('asst-new').onclick = newSession;
@@ -1266,7 +1330,7 @@ const AssistantScreen = (() => {
       if (event.target === event.currentTarget) closeHistory();
     });
     el('asst-question').addEventListener('keydown', (event) => {
-      if (event.key === 'Enter' && !event.shiftKey) {
+      if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
         event.preventDefault();
         send();
       }
@@ -1277,5 +1341,5 @@ const AssistantScreen = (() => {
     return String(value ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
   }
 
-  return { open, close, bind, showStatistics, refreshStatistics, statisticsContext };
+  return { open, close, bind, showSettings, showStatistics, refreshStatistics, statisticsContext };
 })();

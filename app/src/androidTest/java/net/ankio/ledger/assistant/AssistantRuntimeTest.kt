@@ -516,7 +516,8 @@ class AssistantRuntimeTest {
             AssistantRuntime(query, transport).run("https://example.invalid/v1", "k", "m", "这个月预算还剩多少", onCard = { cards += it })
         }
         assertEquals("budget", cards.single().getString("insightKind"))
-        assertEquals(cards.single().getString("explanation"), result.explanation)
+        assertTrue(result.explanation, cards.single().getString("explanation") in result.explanation)
+        assertTrue(result.explanation, "小拾" in result.explanation)
         assertFalse(result.explanation.contains("999999"))
         assertTrue(transport.requests.none { it.toString().contains("1234567") })
     }
@@ -571,5 +572,64 @@ class AssistantRuntimeTest {
         assertTrue(result.explanation.contains("未设置交通月预算"))
         assertTrue(steps.any { "checking" in it.unavailable })
         assertFalse(transport.requests.last().toString().contains("50000"))
+    }
+
+    @Test fun greetingAndIdentitySurviveEvenAfterLedgerQuestions() = withStore { store ->
+        val prompts = listOf(
+            "你好" to "你好呀！我是小拾，你的二次元账房少女。今天元气满满，要一起聊聊吗？",
+            "你是谁" to "我是小拾，陪你一起看账单的二次元小管家！",
+            "最近压力大，总忍不住点外卖" to "辛苦啦，先缓一缓。想聊聊，还是想一起看看外卖账单？",
+            "陪我聊会儿" to "小拾在呢！陪你聊 5 分钟，还是慢慢聊到困？",
+        )
+        for ((question, answer) in prompts) {
+            val transport = FakeTransport(listOf(FakeTransport.text(answer)))
+            val result = runBlocking {
+                AssistantRuntime(AssistantQueryService(store, zone), transport).run("https://example.invalid/v1", "k", "m",
+                    question, history = listOf("餐饮花多少" to "ok"), previous = JSONObject().put("category", "私人分类"),
+                    onCard = { error("闲聊不出卡") }, onProgress = { error("闲聊不查账") })
+            }
+            assertEquals(question, answer, result.explanation)
+            assertEquals("ok", result.status)
+            val request = transport.requests.single()
+            assertFalse(request.has("tools"))
+            assertFalse(request.toString().contains("私人分类"))
+            assertTrue(request.getJSONArray("messages").getJSONObject(0).getString("content").contains("小拾"))
+        }
+    }
+
+    @Test fun greetingDropsFabricatedAmountButKeepsPersonality() = withStore { store ->
+        val transport = FakeTransport(listOf(FakeTransport.text("主人你好，小拾在呢！你本月还剩 ９９９９ 元。今天想聊什么？")))
+        val result = runBlocking {
+            AssistantRuntime(AssistantQueryService(store, zone), transport).run("https://example.invalid/v1", "k", "m",
+                "小拾，你好！", onCard = { error("闲聊不出卡") })
+        }
+        assertEquals("主人你好，小拾在呢！今天想聊什么？", result.explanation)
+    }
+
+    @Test fun noToolGreetingIgnoresUnexpectedToolCall() = withStore { store ->
+        val transport = FakeTransport(listOf(FakeTransport.toolCall("ledger_summary", "{}")))
+        val result = runBlocking {
+            AssistantRuntime(AssistantQueryService(store, zone), transport).run("https://example.invalid/v1", "k", "m",
+                "你好", onCard = { error("不查账") }, onProgress = { error("不可执行工具") })
+        }
+        assertTrue(result.explanation.contains("小拾"))
+        assertEquals(1, transport.requests.size)
+    }
+
+    @Test fun greetingWithExplicitQueryAndEllipticFollowupStillUseTools() = withStore { store ->
+        store.merge(listOf(row("2026-11-02", 1200, "合成书屋")))
+        for (question in listOf("你好，帮我查一下上月花了多少", "那上个月呢", "最近压力大，帮我查外卖支出")) {
+            val transport = FakeTransport(listOf(FakeTransport.toolCall("ledger_summary", """{"period":"last_month","direction":"expense"}"""),
+                FakeTransport.text("小拾查好啦！你花了 666 元。别太苛责自己呀。")))
+            val cards = mutableListOf<JSONObject>()
+            val result = runBlocking {
+                AssistantRuntime(AssistantQueryService(store, zone) { LocalDate.of(2026, 12, 15) }, transport).run(
+                    "https://example.invalid/v1", "k", "m", question, history = listOf("这个月支出" to "ok"),
+                    previous = JSONObject().put("direction", "expense"), onCard = { cards += it })
+            }
+            assertEquals(1200L, cards.single().getJSONObject("totals").getLong("expense"))
+            assertTrue(result.explanation, "小拾查好啦" in result.explanation && "别太苛责自己呀" in result.explanation)
+            assertFalse("666" in result.explanation)
+        }
     }
 }

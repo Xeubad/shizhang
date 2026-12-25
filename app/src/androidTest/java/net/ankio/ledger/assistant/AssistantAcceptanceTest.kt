@@ -185,6 +185,43 @@ class AssistantAcceptanceTest {
         assertFalse(answer, "城西车行" in answer || "梧桐餐厅" in answer)
     }
 
+    /** 沿用验收题的同一份数据库，真实自然语言从本地执行器进入，不预先指定工具。 */
+    @Test fun offlineAcceptanceQuestionsNeedNeitherCloudNorInjectedArguments() = runBlocking {
+        val transport = RejectingAssistantTransport()
+        suspend fun local(question: String, previous: JSONObject? = null): HarnessTurn {
+            val turn = AssistantHarness(query, transport, { error("不应读取云端凭据：$question") }, { true }, {})
+                .run(question, previous)
+            assertEquals(question, "local", turn.source)
+            assertTrue("$question ${turn.result}", turn.result.status in setOf("ok", "no_match"))
+            return turn
+        }
+        val before = store.all()
+        val expected = listOf(
+            "这个月外卖花了多少" to "32.01", "这个月支出按分类排行" to "106.53",
+            "这个月和上个月比" to "119.98", "最近几笔" to "梧桐餐厅",
+            "这个月收入多少" to "1800.25", "这个月记了几笔" to "6 笔",
+            "这个月哪家店花得最多" to "南山书屋", "今天花了多少" to "昨天",
+            "这个月餐饮花了多少" to "106.53", "帮我删掉昨天那笔" to "不能新增、修改或删除",
+            "这个月支出最多的 3 笔" to "75.00", "上个月花了多少" to "170.00",
+            "这个月海底捞花了多少" to "0 元", "这个月我都吃了什么" to "梧桐餐厅",
+            "这个月支出多少" to "219.98", "这个月我吃了火锅吗" to "菜品",
+        )
+        for ((question, expectedText) in expected) {
+            val answer = local(question).result.explanation
+            assertTrue("$question 得到 $answer", expectedText in answer)
+        }
+        assertEquals(before, store.all())
+        store.merge((1..15).map { bill("12-05", 1000, "小城便利", "购物", minute = it) })
+        assertTrue("仅列出最近 20 笔" in local("最近几笔").result.explanation)
+        store.merge(listOf(bill("12-15", 875, "东城出租", "交通")))
+        val today = local("今天交通")
+        val food = local("这个月餐饮明细", today.carry)
+        val prior = local("那上个月呢", food.carry)
+        assertEquals("餐饮", prior.carry?.getString("category"))
+        assertTrue("海底捞" in prior.result.explanation && "城西车行" !in prior.result.explanation)
+        assertEquals(0, transport.calls.get())
+    }
+
     private fun summary(question: String, args: String, cents: Long, count: Int, key: String = "expense") {
         val card = ask(question, "summary", args, cents.toBigDecimal().movePointLeft(2).toPlainString(), "${count}笔")!!
         val totals = card.getJSONObject("totals")

@@ -482,9 +482,89 @@ body :is(button,input,textarea,select,summary,[tabindex]):focus-visible {
 }
 body .category-grid button:focus-visible {outline-offset: -3px}
 
+/* 我的 · 功能总入口分组 */
+#settings .settings-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+#settings .settings-group {
+  padding: 0;
+  overflow: hidden;
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+#settings .settings-group-head {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 16px;
+  cursor: pointer;
+  color: var(--ink);
+  user-select: none;
+}
+#settings .settings-group-head::-webkit-details-marker {
+  display: none;
+}
+#settings .settings-group-head > i {
+  width: 22px;
+  text-align: center;
+  color: var(--accent);
+  font-size: 16px;
+}
+#settings .settings-group-head > b {
+  font-size: 15px;
+  font-weight: 700;
+}
+#settings .settings-group-head > small {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--muted);
+}
+#settings .settings-group-head > .chevron {
+  color: var(--muted);
+  transition: transform 140ms ease;
+}
+#settings .settings-group[open] > .settings-group-head > .chevron {
+  transform: rotate(90deg);
+}
+#settings .settings-group-body {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--line);
+  padding: 2px 6px 6px;
+  background: transparent;
+  box-shadow: none;
+  border-radius: 0;
+  margin: 0;
+}
+#settings .settings-group-body > button {
+  margin: 0;
+  border-radius: 10px;
+  background: transparent;
+  box-shadow: none;
+}
+
+/* 主页账单备注显示 */
+.record-note {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* 滚动内容和底部操作分开，系统输入法缩小可用高度时保存仍可见。 */
 #manual .manual-body {overflow: hidden;gap: 0}
-.manual-scroll {display: flex;flex: 1;flex-direction: column;min-height: 0;overflow-y: auto;overscroll-behavior: contain}
+.manual-scroll {display: flex;flex: 1;flex-direction: column;min-height: 0;overflow-y: auto;overscroll-behavior: contain;gap: 6px;padding-bottom: 4px}
+#manual .manual-amount {padding: 14px 18px 12px}
+#manual .manual-merchant {margin-bottom: 6px}
+#manual .category-grid {flex: 1 1 auto;min-height: 120px;align-content: start}
+#manual-panel #manual {padding-bottom: max(6px, env(safe-area-inset-bottom))}
 #manual .entry-import {
   width: 100%;
   min-height: 46px;

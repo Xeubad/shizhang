@@ -343,23 +343,40 @@
       </span>
      </button>
     </section>
-    <section class="card popup-preferences" aria-labelledby="personalization-title">
-     <h2 id="personalization-title">个性化</h2>
-     <button id="panel-library-entry" type="button"><i aria-hidden="true" class="fa-solid fa-palette"></i><span>面板库</span><span id="panel-library-entry-state" class="entry-state">暖纸拾账</span><span aria-hidden="true" class="chevron">›</span></button>
-     <button id="popup-editor-entry" type="button"><i aria-hidden="true" class="fa-solid fa-sliders"></i><span>自动记账弹窗</span><span aria-hidden="true" class="chevron">›</span></button>
-     <button id="privacy-lock-entry" type="button"><i aria-hidden="true" class="fa-solid fa-lock"></i><span>应用隐私锁</span><span id="privacy-lock-entry-state" class="entry-state">未开启</span><span aria-hidden="true" class="chevron">›</span></button>
-    </section>
-    <section class="card account-preferences" aria-label="账户与偏好">
-     <button id="bill-report-entry" type="button" onclick="BillReportUI.open()"><i aria-hidden="true" class="fa-solid fa-receipt"></i><b>账单汇总</b><span class="chevron">›</span></button>
-     <button id="vision-ai-entry" type="button"><i aria-hidden="true" class="fa-solid fa-wand-magic-sparkles"></i><b>AI</b><span id="vision-ai-entry-state" class="entry-state">未开启</span><span class="chevron">›</span></button>
-     <button id="merchant-profiles-entry" type="button"><i aria-hidden="true" class="fa-solid fa-book-open"></i><b>商户知识库</b><span id="merchant-profiles-entry-state" class="entry-state"></span><span class="chevron">›</span></button>
-     <button id="category-management-entry" type="button"><i aria-hidden="true" class="fa-solid fa-tags"></i><b>分类管理</b><span class="chevron">›</span></button>
-     <button id="backup"><i aria-hidden="true" class="fa-solid fa-folder-open"></i><b>账单与备份</b><span class="chevron">›</span></button>
-     <button id="version-update-entry" type="button" hidden><i class="fa-solid fa-circle-info" aria-hidden="true"></i><b>版本更新</b><span class="entry-state" id="version-update-state"></span><span class="chevron" aria-hidden="true">›</span></button>
-     <button class="privacy-banner" onclick="privacy()"><i aria-hidden="true" class="fa-solid fa-shield-halved"></i><b>数据与隐私</b><span class="chevron">›</span></button>
+    <section class="settings-groups" aria-label="功能总入口">
+     <details class="card settings-group" open>
+      <summary class="settings-group-head"><i aria-hidden="true" class="fa-solid fa-wand-magic-sparkles"></i><b>AI</b><small>模型、识别与用量</small><span aria-hidden="true" class="chevron">›</span></summary>
+      <div class="settings-group-body account-preferences">
+       <button id="vision-ai-entry" type="button"><i aria-hidden="true" class="fa-solid fa-wand-magic-sparkles"></i><b>AI 中心</b><span id="vision-ai-entry-state" class="entry-state">未开启</span><span class="chevron">›</span></button>
+      </div>
+     </details>
+     <details class="card settings-group">
+      <summary class="settings-group-head"><i aria-hidden="true" class="fa-solid fa-layer-group"></i><b>记账与知识库</b><small>汇总、分类、商户档案</small><span aria-hidden="true" class="chevron">›</span></summary>
+      <div class="settings-group-body account-preferences">
+       <button id="bill-report-entry" type="button" onclick="BillReportUI.open()"><i aria-hidden="true" class="fa-solid fa-receipt"></i><b>账单汇总</b><span class="chevron">›</span></button>
+       <button id="merchant-profiles-entry" type="button"><i aria-hidden="true" class="fa-solid fa-book-open"></i><b>商户知识库</b><span id="merchant-profiles-entry-state" class="entry-state"></span><span class="chevron">›</span></button>
+       <button id="category-management-entry" type="button"><i aria-hidden="true" class="fa-solid fa-tags"></i><b>分类管理</b><span class="chevron">›</span></button>
+      </div>
+     </details>
+     <details class="card settings-group popup-preferences" aria-labelledby="personalization-title">
+      <summary class="settings-group-head" id="personalization-title"><i aria-hidden="true" class="fa-solid fa-palette"></i><b>个性化</b><small>面板库、弹窗与隐私锁</small><span aria-hidden="true" class="chevron">›</span></summary>
+      <div class="settings-group-body">
+       <button id="panel-library-entry" type="button"><i aria-hidden="true" class="fa-solid fa-palette"></i><span>面板库</span><span id="panel-library-entry-state" class="entry-state">暖纸拾账</span><span aria-hidden="true" class="chevron">›</span></button>
+       <button id="popup-editor-entry" type="button"><i aria-hidden="true" class="fa-solid fa-sliders"></i><span>自动记账弹窗</span><span aria-hidden="true" class="chevron">›</span></button>
+       <button id="privacy-lock-entry" type="button"><i aria-hidden="true" class="fa-solid fa-lock"></i><span>应用隐私锁</span><span id="privacy-lock-entry-state" class="entry-state">未开启</span><span aria-hidden="true" class="chevron">›</span></button>
+      </div>
+     </details>
+     <details class="card settings-group">
+      <summary class="settings-group-head"><i aria-hidden="true" class="fa-solid fa-gear"></i><b>设置</b><small>备份、版本与数据隐私</small><span aria-hidden="true" class="chevron">›</span></summary>
+      <div class="settings-group-body account-preferences">
+       <button id="backup"><i aria-hidden="true" class="fa-solid fa-folder-open"></i><b>备份管理</b><span class="chevron">›</span></button>
+       <button id="version-update-entry" type="button" hidden><i class="fa-solid fa-circle-info" aria-hidden="true"></i><b>版本更新</b><span class="entry-state" id="version-update-state"></span><span class="chevron" aria-hidden="true">›</span></button>
+       <button class="privacy-banner" onclick="privacy()"><i aria-hidden="true" class="fa-solid fa-shield-halved"></i><b>数据与隐私</b><span class="chevron">›</span></button>
+       <button class="about-app" onclick="about()"><i aria-hidden="true" class="fa-regular fa-circle-question"></i><b>关于拾账</b><span class="chevron">›</span></button>
+      </div>
+     </details>
     </section>
     <button id="popup-debug-entry" type="button"><i aria-hidden="true" class="fa-solid fa-play"></i>Debug · 启动弹窗</button>
-    <button class="about-app" onclick="about()">关于拾账</button>
     <nav aria-label="主导航" class="bottom-nav">
      <div class="nav-pill">
       <button aria-label="首页" class="nav-item" onclick="go('ledger')"><i aria-hidden="true" class="fa-solid fa-house"></i><span>首页</span></button>
@@ -383,13 +400,13 @@
        <div class="ai-hero-title">
         <span class="ai-hero-icon" aria-hidden="true"><i class="fa-solid fa-wand-magic-sparkles"></i></span>
         <div>
-         <h2>启用 AI 服务</h2>
+         <h2>启用截图识别</h2>
          <span class="ai-status-pill" id="vision-ai-status-pill">未开启</span>
         </div>
        </div>
-       <button aria-checked="false" aria-label="启用 AI" class="switch" id="vision-ai-toggle" role="switch"></button>
+       <button aria-checked="false" aria-label="启用截图识别服务" class="switch" id="vision-ai-toggle" role="switch"></button>
       </div>
-      <p class="ai-hero-desc">配置一次模型服务，即可同时驱动「截图视觉识别」与统计页「账本助手」，无需重复填写。</p>
+      <p class="ai-hero-desc">截图识别与账本助手共用模型配置，各自管理数据发送授权。</p>
      </div>
 
      <section class="ai-token-card" id="ai-token-dashboard" aria-label="Token 消耗面板">
@@ -435,19 +452,19 @@
         </div>
        </label>
       </div>
-      <label class="vision-ai-consent"><input id="vision-ai-consent" type="checkbox"/><span>我了解启用后截图或统计摘要会发送至我配置的模型服务商</span></label>
+      <label class="vision-ai-consent"><input id="vision-ai-consent" type="checkbox"/><span>我同意将需要识别的截图发送至当前模型服务商</span></label>
      </div>
 
      <div class="ai-section-block">
-      <h3 class="ai-block-title">能力开关（共用上方模型）</h3>
+      <h3 class="ai-block-title">使用上方模型的功能</h3>
       <div class="vision-ai-capabilities">
        <div class="vision-ai-capability">
         <div class="vision-ai-capability-copy"><b>AI 视觉识别</b><span>识别手动导入/分享截图中的金额、商户与时间</span></div>
         <button aria-checked="true" aria-label="AI 视觉识别" class="switch" id="vision-ai-capability" role="switch"></button>
        </div>
        <div class="vision-ai-capability">
-        <div class="vision-ai-capability-copy"><b>账本助手与统计解读</b><span>统计页自然语言查账、趋势解读直接复用当前模型</span></div>
-        <button aria-checked="true" aria-label="账本助手与统计解读" class="switch" id="vision-ai-assistant-capability" role="switch"></button>
+        <div class="vision-ai-capability-copy"><b>账本助手</b><span>查账可在本机完成。对话与统计摘要在助手中单独授权。</span></div>
+        <button type="button" id="vision-ai-assistant-settings" class="asst-link-btn" aria-label="打开账本助手设置">设置</button>
        </div>
       </div>
      </div>
@@ -542,6 +559,9 @@
         ×
        </button>
       </div>
+      <label class="entry-note manual-merchant">
+       <input aria-label="商家" id="manual-merchant" maxlength="60" placeholder="商家或交易对象（可选）"/>
+      </label>
       <label class="entry-note manual-note">
        <input aria-label="备注" id="manual-note" maxlength="500" placeholder="添加备注（可选）"/>
        <span id="manual-note-count">
@@ -755,18 +775,26 @@
        账本助手
       </h1>
       <div class="subtitle">
-       用一句话查账，结果在本地展示
+       和小拾聊聊，随时查账
       </div>
      </div>
      <div class="asst-header-actions">
+      <button type="button" id="asst-settings" aria-controls="asst-setup" aria-expanded="false">设置</button>
       <button type="button" id="asst-history-open" aria-label="查看对话列表">历史</button>
       <button type="button" id="asst-new" aria-label="新建对话">新建</button>
      </div>
     </header>
     <div class="asst-setup" id="asst-setup" hidden></div>
     <div class="asst-log" id="asst-log"></div>
+    <div class="asst-mode-row">
+     <select id="asst-mode" aria-label="助手处理方式" aria-describedby="asst-mode-note">
+      <option value="auto">自动</option>
+      <option value="local">仅本机</option>
+     </select>
+     <small id="asst-mode-note" role="status"></small>
+    </div>
     <div class="asst-composer" id="asst-composer">
-     <textarea id="asst-question" rows="1" placeholder="问一句…"></textarea>
+     <textarea id="asst-question" rows="1" aria-label="问小拾" placeholder="问一句…"></textarea>
      <button type="button" class="primary" id="asst-send">发送</button>
      <button type="button" id="asst-stop" hidden>停止</button>
     </div>

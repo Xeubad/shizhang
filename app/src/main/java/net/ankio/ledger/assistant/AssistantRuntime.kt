@@ -75,8 +75,8 @@ class AssistantRuntime(
             result.put("budgetCents", budgetCents)
         }
         for (kind in listOf("merchant", "category")) {
-            val now = queryService.expenseGroups(current, kind)
-            val prior = queryService.expenseGroups(previous, kind)
+            val now = queryService.analysisGroups(current, kind)
+            val prior = queryService.analysisGroups(previous, kind)
             val name = largestExpenseChange(kind, now, prior) ?: continue
             val merchant = name.takeIf { kind == "merchant" }
             fun side(filter: AssistantQueryService.Filters, row: JSONObject?) = JSONObject()
@@ -105,6 +105,42 @@ class AssistantRuntime(
             JSONObject(text)
         }
 
+    /** 问候与倾诉只进行一次普通对话。即使上游返回工具调用也没有调度入口。 */
+    internal suspend fun chat(
+        baseUrl: String, apiKey: String, model: String, question: String,
+        history: List<Pair<String, String>>, isCurrent: () -> Boolean,
+    ): AssistantResult {
+        fun checkCurrent() {
+            if (!isCurrent()) throw CancellationException("会话或授权已变更")
+        }
+        val body = AssistantOutbound.chatBody(model, replayQuestions(history, question))
+        val response = try {
+            checkCurrent()
+            withTimeout(TIMEOUT_MS) {
+                transport.complete(baseUrl.trimEnd('/') + "/chat/completions", apiKey, body)
+            }
+        } catch (error: Exception) {
+            if (error is CancellationException && error !is TimeoutCancellationException) throw error
+            currentCoroutineContext().ensureActive()
+            checkCurrent()
+            return AssistantConversation.unavailable(question, error)
+        }
+        currentCoroutineContext().ensureActive()
+        checkCurrent()
+        onUsage?.let { record ->
+            extractAiTokenUsage(response, body.toString().length, response.toString().length)?.let { record(model, it) }
+        }
+        if (!response.isNull("error")) return AssistantConversation.unavailable(question, null)
+        val message = response.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
+        val text = (message?.opt("content") as? String)?.trim().orEmpty()
+        if (message == null || text.isBlank() || text == "null" ||
+            (!message.isNull("tool_calls") && message.optJSONArray("tool_calls")?.length() != 0)) {
+            return AssistantConversation.unavailable(question, AssistantProtocolException("缺少闲聊回复"))
+        }
+        val answer = AssistantNumbers.withoutUnverifiedClaims(CARD_MARKER.replace(text, ""))
+        return AssistantResult("ok", answer.ifBlank { AssistantConversation.localReply(question) })
+    }
+
     suspend fun run(
         baseUrl: String,
         apiKey: String,
@@ -120,6 +156,9 @@ class AssistantRuntime(
         onProgress: (AssistantProgress) -> Unit = {},
         isCurrent: () -> Boolean = { true },
     ): AssistantResult {
+        if (selection == null && AssistantConversation.isChat(question, hasScope = previous != null)) {
+            return chat(baseUrl, apiKey, model, question, history, isCurrent)
+        }
         val guard = AssistantRunGuard()
         val progress = AssistantProgressTracker(onProgress)
         val cards = mutableListOf<JSONObject>()
@@ -190,7 +229,8 @@ class AssistantRuntime(
         fun interrupted(message: String, code: String): AssistantResult {
             if (lastFailure?.status == "needs_clarification") return requireNotNull(lastFailure)
             emitCards(cards.take(MAX_CARDS))
-            return AssistantResult("failed", error = message + if (cards.isEmpty()) "" else "，可查看已核实的本地结果", detail = code)
+            val hint = if (cards.isEmpty()) "小拾这次没能查完。" else "小拾把已经核对的结果放在下面了。"
+            return AssistantResult("failed", error = "$hint$message", detail = code)
         }
         try {
             val sessionId = UUID.randomUUID().toString()
@@ -213,14 +253,9 @@ class AssistantRuntime(
                 if (!contentOnly) emptySummary?.let { card -> onCard(card.put("localFallback", true)) }
                 return it
             }
-            val insights = cards.filter { it.optString("kind") == "insight" }.take(MAX_CARDS)
-            if (insights.isNotEmpty()) {
-                emitCards(insights)
-                return AssistantResult("ok", insights.joinToString("\n") { it.getString("explanation") })
-            }
-            if (localList != null && (contentOnly || cards.isEmpty())) {
+            if (localList != null && cards.isEmpty()) {
                 listCarry?.let(onCarry)
-                return AssistantResult("ok", requireNotNull(localList))
+                return AssistantResult("ok", "小拾帮你翻了翻账本，" + requireNotNull(localList))
             }
             if (contentOnly && cards.isEmpty() && guard.hasResults) {
                 return AssistantResult("ok", "请按商户或分类重新询问账单明细。")
@@ -229,25 +264,24 @@ class AssistantRuntime(
                 content.role == "model" && content.parts.none { it.functionCall != null || it.functionResponse != null }
             }?.parts?.mapNotNull { it.text }?.joinToString("").orEmpty().trim()
             val explanation = CARD_MARKER.replace(text, "").trim()
-            if (explanation.isBlank()) return interrupted("模型没有给出文字回答，请重试", "EmptyAnswer")
+            if (explanation.isBlank() && cards.isEmpty()) return interrupted("模型没有给出文字回答，请重试", "EmptyAnswer")
             val requested = CARD_MARKER.matchEntire(text.lineSequence().last().trim())?.groupValues?.get(1)
                 ?.split(',')?.map(String::trim)?.distinct().orEmpty()
-            val chosen = requested.flatMap { kind -> cards.filter { it.optString("kind") == kind } }
-                .ifEmpty { cards }.take(MAX_CARDS)
-            if (chosen.isEmpty() && AssistantNumbers.containsNumber(explanation.replace("小拾", "")) &&
-                (LEDGER_TERMS.containsMatchIn(question) || LEDGER_TERMS.containsMatchIn(explanation))) {
-                return AssistantResult("unavailable", AssistantNumbers.localAnswer(emptyList()))
+            if (cards.isEmpty()) {
+                val safe = AssistantNumbers.withoutUnverifiedClaims(explanation)
+                return if (safe.isBlank()) AssistantResult("unavailable", "小拾暂时未查到能核对的记录。告诉我想看哪段时间的账单吧。")
+                else AssistantResult("ok", safe)
             }
-            val badSelection = requested.any { kind -> cards.none { it.optString("kind") == kind } }
-            if (chosen.isNotEmpty() && (missingComparison || badSelection || AssistantNumbers.needsLocalAnswer(explanation))) {
+            // 主报告始终可见。补充卡只选本轮实际查到的结果，模型指令不能隐藏核验依据。
+            val insights = cards.filter { it.optString("kind") == "insight" }
+            val requestedCards = requested.flatMap { kind -> cards.filter { it.optString("kind") == kind } }
+            val chosen = (insights + requestedCards).distinct().ifEmpty { cards }.take(MAX_CARDS)
+            val answer = AssistantNumbers.financialReply(explanation, chosen, missingComparison && insights.isEmpty())
+            if (answer != explanation || requested.any { kind -> cards.none { it.optString("kind") == kind } }) {
                 chosen.forEach { it.put("localFallback", true) }
-                emitCards(chosen)
-                val noBase = missingComparison && chosen.singleOrNull()?.optString("kind") == "summary"
-                val answer = AssistantNumbers.localAnswer(chosen, compact = noBase)
-                return AssistantResult("ok", if (noBase) "$answer 基期没有匹配记录，无法比较。" else answer)
             }
             emitCards(chosen)
-            return AssistantResult("ok", explanation)
+            return AssistantResult("ok", answer)
         } catch (error: Exception) {
             if (error is CancellationException && error !is TimeoutCancellationException) throw error
             guard.stopReason?.let { return interrupted(it, "RunLimit") }
@@ -259,7 +293,7 @@ class AssistantRuntime(
     }
 
     /** 明细文字由本机按账单生成；当账单数量较多时进行归纳，否则列举。 */
-    private fun listAnswer(card: JSONObject, contentOnly: Boolean): String {
+    internal fun listAnswer(card: JSONObject, contentOnly: Boolean): String {
         val rows = card.getJSONArray("rows")
         if (rows.length() == 0) return "没有找到相关账单。"
 
@@ -336,7 +370,7 @@ class AssistantRuntime(
      * 内容类问法：问「吃了什么、是不是吃了火锅」而不是金额、笔数、排行或对比。
      * 只要出现吃买喝类动词且没有统计口径词就判为内容类，避免把「吃饭花了多少」误判。
      */
-    private fun isContentQuestion(question: String): Boolean {
+    internal fun isContentQuestion(question: String): Boolean {
         val contentVerb = listOf("吃", "买", "喝", "逛", "玩").any { question.contains(it) }
         val asksAmount = listOf("多少", "几笔", "几项", "几次", "排行", "最多", "占比", "对比", "比上", "合计", "总额", "花多", "花了", "支出", "开销", "贵了")
             .any { question.contains(it) }
@@ -351,7 +385,6 @@ class AssistantRuntime(
         const val MAX_LLM_CALLS = 20
         const val MAX_CARDS = 2
         val WRITE_REQUEST = Regex("(?:删掉|删除|修改|改成|记一笔|清空|新增(?:一笔|账单|记录))")
-        val LEDGER_TERMS = Regex("金额|元|笔|账单|支出|收入|结余|预算|花了|多少钱|消费|余额|开销|还剩|[¥￥%]")
         val CARD_MARKER = Regex("\\[\\[cards:([^\\]\\r\\n]*)]]")
     }
 }

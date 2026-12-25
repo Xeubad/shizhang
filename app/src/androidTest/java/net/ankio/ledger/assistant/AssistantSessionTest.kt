@@ -26,9 +26,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** 会话持久化、中断恢复与对话授权边界。 */
 @RunWith(AndroidJUnit4::class)
@@ -126,6 +128,7 @@ class AssistantSessionTest {
         val saved = assistant.config()
         val address = "https://old.example.invalid/v1"
         try {
+            assistant.setMode(AssistantMode.AUTO)
             assistant.save(true, true, "text-model", address)
             val legacy = assistant.config()
             assertTrue(legacy.chatConsent)
@@ -139,11 +142,12 @@ class AssistantSessionTest {
             assertFalse(assistant.allows(approved, address, null))
         } finally {
             assistant.save(saved.enabled, saved.chatConsent, saved.model, saved.consentBaseUrl, saved.summaryConsent)
+            assistant.setMode(if (saved.localOnly) AssistantMode.LOCAL_ONLY else AssistantMode.AUTO)
         }
     }
 
-    /** 用合成地址和设置验证页面；不提交任何查账问题，也不访问模型服务。 */
-    @Test fun consentUiRequiresSummaryAndRejectsAStaleAddress() {
+    /** 分别核对本机、模型对话和统计摘要许可，且服务变更后须重新授权。 */
+    @Test fun consentUiSeparatesLocalChatAndSummaryAndRejectsAStaleAddress() {
         val vision = app.visionSettings
         val assistant = app.assistant.settings
         val savedVision = vision.config()
@@ -153,56 +157,58 @@ class AssistantSessionTest {
         try {
             vision.save(false, false, "custom", oldAddress, "vision-model", 0,
                 if (savedVision.hasApiKey) null else "synthetic-key")
+            assistant.setMode(AssistantMode.AUTO)
             assistant.save(true, true, "text-model", oldAddress)
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 val web = WebUiProbe(scenario)
                 web.ready()
                 web.run("go('assistant')")
+                web.await("document.getElementById('asst-setup').hidden && !document.getElementById('asst-question').disabled")
+                assertEquals("true", web.value("JSON.parse(LedgerNative.assistantSnapshot()).canUseLocal"))
+                assertEquals("true", web.value("JSON.parse(LedgerNative.assistantSnapshot()).canUseChatModel"))
+                assertEquals("false", web.value("JSON.parse(LedgerNative.assistantSnapshot()).canSendSummary"))
+                web.run("document.getElementById('asst-settings').click()")
                 web.await("!document.getElementById('asst-setup').hidden")
-                // 旧授权只同意对话，合并授权框不能替用户勾选。
                 assertEquals("true", web.value("document.getElementById('asst-enabled').checked"))
-                assertEquals("false", web.value("document.getElementById('asst-consent').checked"))
+                assertEquals("true", web.value("document.getElementById('asst-chat-consent').checked"))
+                assertEquals("false", web.value("document.getElementById('asst-summary-consent').checked"))
                 assertTrue(web.text("document.querySelector('.asst-shared-meta').textContent").contains("vision-model"))
-                assertEquals("true", web.value("document.getElementById('asst-question').disabled"))
                 assertTrue(web.text("document.getElementById('asst-service-address').textContent").contains(oldAddress))
                 val disclosure = web.text("document.getElementById('asst-disclosure').textContent")
-                assertTrue(disclosure, disclosure.contains("6 轮"))
+                assertTrue(disclosure, disclosure.contains("6 个已完成的对话轮次"))
                 assertTrue(disclosure.contains("匿名分组"))
                 assertTrue(disclosure.contains("逐笔记录"))
-                web.run("document.getElementById('asst-save').click()")
-                assertTrue(web.text("document.getElementById('asst-test-result').textContent").contains("同意"))
                 assertFalse(assistant.allows(vision))
-                // 桥仍须拒绝只带聊天许可的旧客户端。
-                val partial = JSONObject().put("enabled", true).put("baseUrl", oldAddress).put("chatConsent", true)
-                val response = JSONObject(web.text("LedgerNative.saveAssistant(${JSONObject.quote(partial.toString())})"))
-                assertFalse(response.getBoolean("ok"))
-                assertTrue(response.getString("error").contains("统计摘要"))
 
-                // 通过原生桥换地址，保留当前页面中用户看到的旧地址和未提交的勾选。
-                web.run("document.getElementById('asst-consent').click()")
-                fun changeAddress(baseUrl: String) {
+                fun changeAddress(baseUrl: String): String {
                     val payload = JSONObject().put("provider", "custom").put("baseUrl", baseUrl).put("model", "vision-model")
-                    assertEquals("true", web.value("JSON.parse(LedgerNative.saveVisionAi(${JSONObject.quote(payload.toString())})).ok"))
+                    return "LedgerNative.saveVisionAi(${JSONObject.quote(payload.toString())})"
                 }
-                changeAddress(newAddress)
-                web.run("document.getElementById('asst-save').click()")
+                val currentPolicy = JSONObject(web.text("LedgerNative.assistantSnapshot()")).getString("policyRevision")
+                val stale = JSONObject().put("enabled", true).put("baseUrl", oldAddress).put("mode", "auto")
+                    .put("chatConsent", true).put("summaryConsent", true).put("policyRevision", currentPolicy)
+                web.run("document.getElementById('asst-summary-consent').click();${changeAddress(newAddress)};document.getElementById('asst-save').click()")
+                val response = JSONObject(web.text("LedgerNative.saveAssistant(${JSONObject.quote(stale.toString())})"))
+                assertFalse(response.getBoolean("ok"))
+                assertTrue(response.getBoolean("addressChanged"))
                 assertTrue(web.text("document.getElementById('asst-test-result').textContent").contains("服务地址已变更"))
                 assertTrue(web.text("document.getElementById('asst-service-address').textContent").contains(newAddress))
-                assertEquals("false", web.value("document.getElementById('asst-consent').checked"))
+                assertEquals("false", web.value("document.getElementById('asst-chat-consent').checked"))
+                assertEquals("false", web.value("document.getElementById('asst-summary-consent').checked"))
                 assertFalse(assistant.allows(vision))
 
-                web.run("document.getElementById('asst-consent').click();document.getElementById('asst-save').click()")
+                web.run("document.getElementById('asst-chat-consent').click();document.getElementById('asst-summary-consent').click();document.getElementById('asst-save').click()")
                 web.await("document.getElementById('asst-setup').hidden && !document.getElementById('asst-question').disabled")
                 assertEquals(newAddress, assistant.config().consentBaseUrl)
                 assertTrue(assistant.config().chatConsent && assistant.config().summaryConsent)
                 assertEquals("vision-model", assistant.config().model)
                 assertTrue(assistant.allows(vision))
 
-                web.run("document.getElementById('asst-settings').click()")
-                web.await("!document.getElementById('asst-setup').hidden")
-                changeAddress(oldAddress)
-                changeAddress(newAddress)
+                assertEquals("true", web.value("JSON.parse(${changeAddress(oldAddress)}).ok"))
+                assertEquals("true", web.value("JSON.parse(${changeAddress(newAddress)}).ok"))
                 assertFalse(assistant.allows(vision))
+                assertEquals("true", web.value("JSON.parse(LedgerNative.assistantSnapshot()).canUseLocal"))
+                assertEquals("false", web.value("JSON.parse(LedgerNative.assistantSnapshot()).canUseChatModel"))
             }
         } finally {
             vision.save(savedVision.enabled, savedVision.consent, savedVision.provider, savedVision.baseUrl,
@@ -210,6 +216,7 @@ class AssistantSessionTest {
             if (!savedVision.hasApiKey) vision.clearApiKey()
             assistant.save(savedAssistant.enabled, savedAssistant.chatConsent, savedAssistant.model,
                 savedAssistant.consentBaseUrl, savedAssistant.summaryConsent)
+            assistant.setMode(if (savedAssistant.localOnly) AssistantMode.LOCAL_ONLY else AssistantMode.AUTO)
         }
     }
 
@@ -225,6 +232,7 @@ class AssistantSessionTest {
         try {
             controller.transport = transport
             vision.save(false, false, "custom", serviceUrl, model, 0, if (savedVision.hasApiKey) null else "synthetic-key")
+            controller.settings.setMode(AssistantMode.AUTO)
             controller.settings.save(true, true, model, serviceUrl, summaryConsent = true)
             assertTrue(controller.settings.allows(vision))
             block()
@@ -235,20 +243,104 @@ class AssistantSessionTest {
                 savedVision.model, savedVision.retries, null)
             if (!savedVision.hasApiKey) vision.clearApiKey()
             controller.settings.save(saved.enabled, saved.chatConsent, saved.model, saved.consentBaseUrl, saved.summaryConsent)
+            controller.settings.setMode(if (saved.localOnly) AssistantMode.LOCAL_ONLY else AssistantMode.AUTO)
         }
     }
 
     private fun reply(message: JSONObject): JSONObject = JSONObject().put("choices", JSONArray()
         .put(JSONObject().put("message", message.put("role", "assistant"))))
 
-    private fun summaryCall(): JSONObject {
-        val function = JSONObject().put("name", "ledger_summary").put("arguments", """{"period":"this_month"}""")
-        val call = JSONObject().put("id", "history-summary").put("type", "function").put("function", function)
-        return reply(JSONObject().put("tool_calls", JSONArray().put(call)))
+    @Test fun greetingShowsTheModelsOwnReplyWithoutLedgerTools() {
+        checkChatReply("你好", "你好呀！我是小拾，你的二次元账房少女。今天元气满满，要一起聊聊吗？")
     }
 
-    /** 真实 WebView 生成发送快照，原生验权，ADK 先请求工具再收尾。两次空流都回退到普通请求。 */
-    @Test fun longChatsSendOnlySixCompletedQuestionsAndKeepOlderFiltersLocally() {
+    @Test fun identityQuestionAfterLedgerQueryStaysInChat() {
+        checkChatReply("你是谁", "我是小拾，陪你记账也陪你聊天的二次元账房少女！", afterLedger = true)
+    }
+
+    @Test fun emotionalSupportAfterLedgerQueryStaysInChat() {
+        checkChatReply("今天心情不好，能陪我聊聊吗？", "当然啦，小拾在呢。想说说今天发生了什么吗？", afterLedger = true)
+    }
+
+    @Test fun offlineGreetingOffersRetryAndKeepsTheUnsentDraft() {
+        checkChatReply("你好", "小拾回来啦！刚才聊到哪儿了？") { web ->
+            val failure = web.text("$lastAnswer.innerText")
+            assertTrue(failure, failure.contains("小拾") && failure.contains("暂时连不上"))
+            assertFalse(failure, failure.contains("本地查询暂时不可用"))
+            assertFalse(failure, Regex("""[¥￥]|[0-9]+\s*[元笔]""").containsMatchIn(failure))
+            assertEquals("false", web.value("!!$lastAnswer.querySelector('.asst-stats, .asst-card')"))
+            val retry = "$lastAnswer.querySelector('[data-asst-retry]')"
+            assertTrue(failure, web.text("$retry.innerText").contains("再试"))
+            web.run("document.getElementById('asst-question').value='还没发的草稿'; $retry.click()")
+            web.await("!document.getElementById('asst-question').disabled && $lastAnswer.querySelector('.asst-md') && " +
+                "!$lastAnswer.querySelector('[data-asst-retry]')", 20_000)
+            assertEquals("还没发的草稿", web.text("document.getElementById('asst-question').value"))
+        }
+    }
+
+    private val lastAnswer = "document.querySelector('#asst-log .asst-turn:last-child .asst-answer')"
+
+    private fun checkChatReply(
+        question: String,
+        answer: String,
+        afterLedger: Boolean = false,
+        retry: ((WebUiProbe) -> Unit)? = null,
+    ) {
+        val bodies = CopyOnWriteArrayList<JSONObject>()
+        val offline = AtomicBoolean(retry != null)
+        val transport = object : AssistantTransport {
+            override fun stream(url: String, apiKey: String, body: JSONObject): Flow<JSONObject> {
+                bodies.add(JSONObject(body.toString()))
+                return emptyFlow()
+            }
+
+            override suspend fun complete(url: String, apiKey: String, body: JSONObject): JSONObject {
+                bodies.add(JSONObject(body.toString()))
+                if (offline.get()) throw IOException("synthetic offline")
+                return reply(JSONObject().put("content", answer))
+            }
+        }
+        withAuthorizedAssistant(transport) {
+            val id = store.create().getString("id")
+            if (afterLedger) {
+                val prior = "这个月餐饮花了多少"
+                val card = JSONObject("""{"kind":"summary","totals":{"expense":1234,"expenseCount":1,"income":0,"incomeCount":0,"balance":-1234}}""")
+                store.finishTurn(id, store.startTurn(id, prior), JSONObject().put("question", prior)
+                    .put("state", "completed").put("status", "ok").put("carry", JSONObject().put("category", "餐饮"))
+                    .put("cards", JSONArray().put(card)))
+            }
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                val web = WebUiProbe(scenario)
+                web.ready()
+                web.run("go('assistant')")
+                web.await("!document.getElementById('asst-question').disabled")
+                if (afterLedger) web.await("document.querySelector('#asst-log .asst-summary')")
+                web.run("document.getElementById('asst-question').value=${JSONObject.quote(question)};document.getElementById('asst-send').click()")
+                web.await("!document.getElementById('asst-question').disabled && $lastAnswer?.querySelector('.asst-note')", 20_000)
+                if (retry != null) {
+                    assertEquals("failed", store.load(id)!!.getJSONArray("turns").getJSONObject(0).getString("state"))
+                    offline.set(false)
+                    retry(web)
+                }
+                assertEquals(question, web.text("document.querySelector('#asst-log .asst-turn:last-child .asst-question').innerText"))
+                assertEquals(answer, web.text("$lastAnswer.querySelector('.asst-md').innerText.trim()"))
+                assertEquals("false", web.value("!!$lastAnswer.querySelector('.asst-stats, .asst-card, .is-error, .is-streaming')"))
+                val turns = store.load(id)!!.getJSONArray("turns")
+                val latest = turns.getJSONObject(turns.length() - 1)
+                assertEquals("completed", latest.getString("state"))
+                assertEquals("ok", latest.getString("status"))
+                assertEquals(if (retry == null) 1 else 2, bodies.size)
+                for (body in bodies) {
+                    assertFalse("闲聊不应向模型提供查账工具", body.has("tools"))
+                    val messages = body.getJSONArray("messages")
+                    val prompt = (0 until messages.length()).map(messages::getJSONObject).last { it.getString("role") == "user" }
+                    assertTrue(prompt.getString("content").contains(question))
+                }
+            }
+        }
+    }
+
+    @Test fun longChatsReplayOnlyDeliveredQuestionsInsideTheWindowAndKeepFiltersLocally() {
         val bodies = CopyOnWriteArrayList<JSONObject>()
         val transport = object : AssistantTransport {
             override fun stream(url: String, apiKey: String, body: JSONObject): Flow<JSONObject> {
@@ -258,82 +350,98 @@ class AssistantSessionTest {
 
             override suspend fun complete(url: String, apiKey: String, body: JSONObject): JSONObject {
                 bodies.add(JSONObject(body.toString()))
-                return if (bodies.size == 2) summaryCall()
-                else reply(JSONObject().put("content", "已核对本月账单。\n[[cards:summary]]"))
+                return reply(JSONObject().put("content", "小拾在，想聊聊什么？"))
             }
         }
         val ids = mutableListOf<Long>()
         val tag = "本地标签${System.nanoTime().toString().takeLast(8)}"
         val merchant = "合成长历史商店"
+        val note = "私密历史备注"
         val now = System.currentTimeMillis()
         fun seed(amount: Long, category: String) {
             ids += app.store.saveEdited(LedgerRecord(
                 capture = Capture(Source.MANUAL, "history-test", "", now),
-                bill = ParsedBill(amount, Direction.EXPENSE, merchant, category, now, null, true, "私密历史备注", true),
+                bill = ParsedBill(amount, Direction.EXPENSE, merchant, category, now, null, true, note, true),
                 state = RecordState.POSTED, tags = listOf(tag),
             )).id
         }
         val recent = (1..6).map { "近期问句${it}号" }
-        val question = "那本月一共花了多少"
+        val question = "你好，可以陪我聊聊吗？"
+        val localQuestion = "那本月一共花了多少"
         try {
             seed(1234L, "餐饮")
             seed(5678L, "交通")
             withAuthorizedAssistant(transport) {
+                val destination = app.assistant.settings.config().destinationId
+                assertFalse(destination.isNullOrBlank())
                 ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                     val web = WebUiProbe(scenario)
                     web.ready()
                     for (count in listOf(6, 7, 16, 30)) {
                         val id = store.create().getString("id")
-                        fun add(prompt: String, state: String, status: String = "ok") {
+                        fun add(prompt: String, state: String, status: String = "ok", delivery: JSONObject? = null) {
                             val index = store.startTurn(id, prompt)
                             val turn = JSONObject().put("question", prompt).put("state", state).put("status", status)
                                 .put("explanation", "本地回答不可外发").put("cards", JSONArray())
                             if (index == 0) turn.put("carry", JSONObject().put("category", "餐饮")
                                 .put("merchant", merchant).put("tags", JSONArray().put(tag)))
+                            if (delivery != null) turn.put("delivery", delivery)
                             store.finishTurn(id, index, turn)
                         }
-                        repeat(count - 6) { add("早期问句${it}号，查一下$merchant", "completed") }
+                        val delivered = JSONObject().put("destinationId", destination).put("originalQuestionDelivered", true)
+                        val otherService = JSONObject().put("destinationId", "other-destination").put("originalQuestionDelivered", true)
+                        val summaryOnly = JSONObject().put("destinationId", destination).put("originalQuestionDelivered", false)
+                        repeat(count - 6) { add("早期问句${it}号，查一下$merchant", "completed", delivery = delivered) }
                         recent.forEachIndexed { index, prompt ->
-                            val status = when (index) {
-                                3 -> "no_match"
-                                4 -> "不受信任的旧状态"
-                                else -> "ok"
+                            when (index) {
+                                1 -> add(prompt, "completed") // 旧记录缺少送达信息。
+                                2 -> add(prompt, "completed", delivery = otherService)
+                                3 -> add(prompt, "completed", "no_match", delivered)
+                                4 -> add(prompt, "completed", "不受信任的旧状态", delivered)
+                                5 -> add(prompt, "completed", delivery = summaryOnly)
+                                else -> add(prompt, "completed", delivery = delivered)
                             }
-                            add(prompt, "completed", status)
                         }
-                        add("失败问句", "failed")
-                        add("中断问句", "interrupted")
-                        add("   ", "completed")
+                        add("失败问句", "failed", delivery = delivered)
+                        add("中断问句", "interrupted", delivery = delivered)
+                        add("   ", "completed", delivery = delivered)
                         bodies.clear()
                         web.run("go('assistant');document.getElementById('asst-history-open').click()")
                         web.run("""document.querySelector('.asst-session[data-id="$id"]').click()""")
                         web.await("document.querySelectorAll('.asst-turn').length === ${count + 3} && !document.getElementById('asst-question').disabled")
                         assertEquals("6", web.value("JSON.parse(LedgerNative.assistantSnapshot()).historyLimit"))
-                        web.run("document.getElementById('asst-question').value='$question';document.getElementById('asst-send').click()")
-                        web.await("document.querySelector('.asst-turn:last-child .asst-summary') && !document.getElementById('asst-question').disabled", 20_000)
-                        assertEquals(listOf(true, false, true, false), bodies.map { it.getBoolean("stream") })
-                        for (body in bodies) {
-                            val messages = body.getJSONArray("messages")
-                            val conversation = (0 until messages.length()).map { messages.getJSONObject(it) }
-                                .filterNot { it.getString("role") == "system" }
-                            val prompt = conversation.single { it.getString("role") == "user" }.getString("content")
-                            assertEquals(recent + question, Regex("近期问句[0-9]+号|$question").findAll(prompt).map { it.value }.toList())
-                            assertTrue(prompt.contains("no_match") && prompt.contains("unavailable"))
-                            // 系统指令可出现内置分类名，工具请求中不能额外带入继承的分类。
-                            assertFalse(conversation.toString().contains("餐饮"))
-                            val payload = body.toString()
-                            for (hidden in listOf("早期问句", "失败问句", "中断问句", "不受信任的旧状态", "本地回答不可外发", merchant, tag, "私密历史备注")) {
-                                assertFalse("$count 轮历史泄露 $hidden", payload.contains(hidden))
-                            }
+                        sendQuestion(web, question)
+                        web.await("document.querySelectorAll('.asst-turn').length === ${count + 4} && $lastAnswer?.querySelector('.asst-md') && !document.getElementById('asst-question').disabled", 20_000)
+                        assertEquals(listOf(false), bodies.map { it.getBoolean("stream") })
+                        val body = bodies.single()
+                        val messages = body.getJSONArray("messages")
+                        val conversation = (0 until messages.length()).map(messages::getJSONObject)
+                            .filterNot { it.getString("role") == "system" }
+                        val prompt = conversation.single { it.getString("role") == "user" }.getString("content")
+                        assertEquals(listOf(recent[0], recent[3], recent[4]), Regex("近期问句[0-9]+号").findAll(prompt).map { it.value }.toList())
+                        assertTrue(prompt.contains(question))
+                        assertTrue(prompt.contains("no_match") && prompt.contains("unavailable"))
+                        assertFalse(conversation.toString().contains("餐饮"))
+                        for (hidden in listOf("早期问句", "失败问句", "中断问句", "不受信任的旧状态", "本地回答不可外发", merchant, tag, note)) {
+                            assertFalse("$count 轮历史泄露 $hidden", body.toString().contains(hidden))
                         }
+                        val chat = AssistantSessionStore(context).load(id)!!.getJSONArray("turns").getJSONObject(count + 3)
+                        assertEquals("completed", chat.getString("state"))
+                        assertEquals(destination, chat.getJSONObject("delivery").getString("destinationId"))
+                        assertTrue(chat.getJSONObject("delivery").getBoolean("originalQuestionDelivered"))
+
+                        sendQuestion(web, localQuestion)
+                        web.await("document.querySelector('.asst-turn:last-child .asst-summary') && !document.getElementById('asst-question').disabled", 20_000)
+                        assertEquals(1, bodies.size)
                         val turns = AssistantSessionStore(context).load(id)!!.getJSONArray("turns")
-                        assertEquals(count + 4, turns.length())
-                        val latest = turns.getJSONObject(count + 3)
+                        assertEquals(count + 5, turns.length())
+                        val latest = turns.getJSONObject(count + 4)
                         assertEquals("completed", latest.getString("state"))
                         assertEquals(merchant, latest.getJSONObject("carry").getString("merchant"))
                         val totals = latest.getJSONArray("cards").getJSONObject(0).getJSONObject("totals")
                         assertEquals(1234L, totals.getLong("expense"))
                         assertEquals(1, totals.getInt("expenseCount"))
+                        assertTrue(latest.isNull("delivery"))
                         web.run("go('ledger')")
                     }
                 }
@@ -346,44 +454,57 @@ class AssistantSessionTest {
 
     @Test fun staleApprovalNeverStartsATurnOrCallsTheModel() {
         val id = store.create().getString("id")
-        val question = "上月呢"
-        val history = JSONArray()
-        for ((prompt, status) in listOf("查本月" to "ok", "再查昨天" to "no_match")) {
-            val index = store.startTurn(id, prompt)
-            store.finishTurn(id, index, JSONObject().put("state", "completed").put("question", prompt).put("status", status))
-            history.put(JSONArray().put(prompt).put(status))
-        }
-        val approval = JSONObject().put("sessionId", id).put("question", question).put("consent", true)
-            .put("model", model).put("baseUrl", serviceUrl).put("history", history)
+        val question = "你好，可以陪我聊聊吗？"
         val transport = PendingTransport()
         withAuthorizedAssistant(transport) {
-            fun rejected(key: String, value: Any) {
-                val changed = JSONObject(approval.toString()).put(key, value)
-                assertNotNull("旧快照不应通过 $key", app.assistant.ask(changed.toString(), question))
-                assertFalse(app.assistant.isRunning)
-            }
-            rejected("baseUrl", "https://old.example.invalid/v1")
-            rejected("model", "obsolete-model")
-            rejected("consent", false)
-            rejected("question", "另一问题")
-            rejected("history", JSONArray().put(history.get(0)))
-            rejected("history", JSONArray().put(history.get(1)).put(history.get(0)))
-            rejected("history", JSONArray().put(history.get(0)).put(JSONArray().put("再查昨天").put("ok")))
-            rejected("history", JSONArray().put(history.get(0)).put(JSONArray().put("已改写").put("no_match")))
-            app.assistant.settings.clearConsent()
-            assertNotNull(app.assistant.ask(approval.toString(), question))
-            assertFalse(app.assistant.isRunning)
-            assertEquals(2, store.load(id)!!.getJSONArray("turns").length())
-            assertEquals(1L, transport.entered.count)
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                val web = WebUiProbe(scenario)
+                web.ready()
+                val initial = request(web, id, question)
+                fun rejected(payload: JSONObject, actualQuestion: String = question) {
+                    val expression = "LedgerNative.assistantAsk(${JSONObject.quote(payload.toString())}, ${JSONObject.quote(actualQuestion)})"
+                    assertFalse(JSONObject(web.text(expression)).getBoolean("ok"))
+                    assertFalse(app.assistant.isRunning)
+                    assertEquals(1L, transport.entered.count)
+                }
+                rejected(JSONObject(initial.toString()).put("policyRevision", "obsolete"))
+                rejected(JSONObject(initial.toString()).put("sessionRevision", "obsolete"))
+                rejected(JSONObject(initial.toString()).put("sessionId", "missing-session"))
+                rejected(initial, actualQuestion = "另一问题")
+                rejected(JSONObject(initial.toString()).put("choiceIndex", 999))
+                rejected(JSONObject(initial.toString()).put("retryIndex", 999))
 
-            // 同一份有效快照在重新授权后应能启动，排除夹具本身不可用造成的误通过。
-            app.assistant.settings.save(true, true, model, serviceUrl, summaryConsent = true)
-            assertNull(app.assistant.ask(approval.toString(), question))
-            assertTrue(transport.entered.await(10, TimeUnit.SECONDS))
-            app.assistant.cancel()
-            assertTrue(transport.cancelled.await(10, TimeUnit.SECONDS))
-            assertEquals("interrupted", store.load(id)!!.getJSONArray("turns").getJSONObject(2).getString("state"))
+                val seeded = store.startTurn(id, "旧问句")
+                store.finishTurn(id, seeded, JSONObject().put("state", "completed").put("question", "旧问句").put("status", "ok"))
+                rejected(initial)
+                val beforeRevoking = request(web, id, question)
+                app.assistant.settings.clearConsent()
+                rejected(beforeRevoking)
+                app.assistant.settings.save(true, true, model, serviceUrl, summaryConsent = true)
+                rejected(beforeRevoking)
+                assertEquals(1, store.load(id)!!.getJSONArray("turns").length())
+
+                val current = request(web, id, question)
+                rejected(JSONObject(current.toString()).put("history", JSONArray().put("伪造网页历史")))
+                assertNull(app.assistant.ask(current.toString(), question))
+                assertTrue(transport.entered.await(10, TimeUnit.SECONDS))
+                app.assistant.cancel()
+                assertTrue(transport.cancelled.await(10, TimeUnit.SECONDS))
+                assertEquals("interrupted", store.load(id)!!.getJSONArray("turns").getJSONObject(1).getString("state"))
+            }
         }
+    }
+
+    private fun request(web: WebUiProbe, id: String, question: String): JSONObject {
+        val config = JSONObject(web.text("LedgerNative.assistantSnapshot()"))
+        val session = JSONObject(web.text("LedgerNative.assistantSession(${JSONObject.quote(id)})"))
+        return JSONObject().put("sessionId", id).put("question", question)
+            .put("policyRevision", config.getString("policyRevision"))
+            .put("sessionRevision", session.getString("sessionRevision"))
+    }
+
+    private fun sendQuestion(web: WebUiProbe, question: String) {
+        web.run("document.getElementById('asst-question').value=${JSONObject.quote(question)};document.getElementById('asst-send').click()")
     }
 
     @Test fun deletingTheRunningSessionCancelsCompositionAndClearsProgress() = whileComposing { web, id ->
@@ -399,8 +520,23 @@ class AssistantSessionTest {
         assertEquals("interrupted", store.load(id)!!.getJSONArray("turns").getJSONObject(0).getString("state"))
     }
 
+    @Test fun leavingAssistantInterruptsCloudComposition() = whileComposing { web, id ->
+        web.run("go('ledger')")
+        web.await("page === 'ledger'")
+        assertEquals("interrupted", store.load(id)!!.getJSONArray("turns").getJSONObject(0).getString("state"))
+        web.run("go('assistant')")
+        web.await("!document.getElementById('asst-question').disabled")
+    }
+
+    @Test fun switchingToLocalOnlyInterruptsCloudComposition() = whileComposing { web, id ->
+        web.run("const picker=document.getElementById('asst-mode');picker.value='local';picker.dispatchEvent(new Event('change'))")
+        web.await("JSON.parse(LedgerNative.assistantSnapshot()).mode === 'local'")
+        assertEquals("false", web.value("JSON.parse(LedgerNative.assistantSnapshot()).canUseChatModel"))
+        assertEquals("interrupted", store.load(id)!!.getJSONArray("turns").getJSONObject(0).getString("state"))
+    }
+
     private fun whileComposing(interrupt: (WebUiProbe, String) -> Unit) {
-        val transport = PendingTransport(summaryCall())
+        val transport = PendingTransport()
         withAuthorizedAssistant(transport) {
             val id = store.create().getString("id")
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
@@ -408,7 +544,7 @@ class AssistantSessionTest {
                 web.ready()
                 web.run("go('assistant')")
                 web.await("!document.getElementById('asst-question').disabled")
-                web.run("document.getElementById('asst-question').value='本月支出是多少';document.getElementById('asst-send').click()")
+                web.run("document.getElementById('asst-question').value='你好，可以聊聊吗';document.getElementById('asst-send').click()")
                 assertTrue(transport.entered.await(10, TimeUnit.SECONDS))
                 web.await("document.querySelector('.asst-progress')?.textContent.includes('整理说明')")
                 val progress = JSONObject(web.text("LedgerNative.assistantSnapshot()")).getJSONObject("progress")
@@ -425,11 +561,10 @@ class AssistantSessionTest {
         }
     }
 
-    private class PendingTransport(private var first: JSONObject? = null) : AssistantTransport {
+    private class PendingTransport : AssistantTransport {
         val entered = CountDownLatch(1)
         val cancelled = CountDownLatch(1)
         override suspend fun complete(url: String, apiKey: String, body: JSONObject): JSONObject {
-            first?.let { first = null; return it }
             entered.countDown()
             try {
                 awaitCancellation()
@@ -439,21 +574,31 @@ class AssistantSessionTest {
         }
     }
 
-    /** 未授权时 ask 直接返回错误，不会构造任何出站请求。 */
-    @Test fun askRejectedWithoutConsent() {
-        val assistant = AssistantSettings(context)
+    @Test fun explicitlyDisabledAssistantRejectsCurrentRequestWithoutStartingATurn() {
+        val assistant = app.assistant.settings
         val saved = assistant.config()
-        try {
-            assistant.save(false, false, "text-model", "")
-            val session = store.create()
-            val error = requireNotNull(app.assistant.ask(session.getString("id"), "这个月花了多少"))
-            assertTrue(error, error.contains("设置") && error.contains("同意"))
-            val analysis = JSONObject().put("consent", true).put("revision", app.revision.value.toString())
-            assertNull(app.assistant.analyze(analysis))
-            assertFalse(app.assistant.isRunning)
-        } finally {
-            assistant.save(saved.enabled, saved.chatConsent, saved.model, saved.consentBaseUrl, saved.summaryConsent)
+        val transport = PendingTransport()
+        withAuthorizedAssistant(transport) {
+            assistant.save(false, false, model, serviceUrl)
+            val sessionId = store.create().getString("id")
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                val web = WebUiProbe(scenario)
+                web.ready()
+                web.run("go('assistant')")
+                web.await("document.getElementById('asst-question').disabled")
+                assertEquals("false", web.value("JSON.parse(LedgerNative.assistantSnapshot()).canUseLocal"))
+                val question = "今天花了多少"
+                val error = app.assistant.ask(request(web, sessionId, question).toString(), question)
+                assertNotNull(error)
+                assertFalse(app.assistant.isRunning)
+                assertEquals(0, store.load(sessionId)!!.getJSONArray("turns").length())
+                assertEquals(1L, transport.entered.count)
+                val analysis = JSONObject().put("consent", true).put("revision", app.revision.value.toString())
+                assertNull(app.assistant.analyze(analysis))
+                assertFalse(app.assistant.isRunning)
+            }
         }
+        assertEquals(saved.enabled, assistant.config().enabled)
     }
 
     @Test fun reportButtonRecomputesLocallyWithNoModelRequests() {

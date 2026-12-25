@@ -37,6 +37,23 @@ import kotlin.coroutines.coroutineContext
 object AssistantOutbound {
     private val MESSAGE_KEYS = setOf("role", "content", "tool_calls", "tool_call_id")
 
+    /** 闲聊不声明工具，也不拼入本地账单、卡片和筛选条件。 */
+    fun chatBody(model: String, prompt: String): JSONObject {
+        val messages = JSONArray()
+            .put(JSONObject().put("role", "system").put("content", AssistantPrompt.CHAT))
+            .put(JSONObject().put("role", "user").put("content", prompt))
+        return JSONObject().put("model", model).put("messages", messages).put("stream", false).also(::validate)
+    }
+
+    /** A bounded text-only proposal has no tool declarations or conversation history. */
+    internal fun proposalBody(model: String, instructions: String, prompt: String): JSONObject {
+        val messages = JSONArray()
+            .put(JSONObject().put("role", "system").put("content", instructions))
+            .put(JSONObject().put("role", "user").put("content", prompt))
+        return JSONObject().put("model", model).put("messages", messages).put("temperature", 0)
+            .put("stream", false).also(::validate)
+    }
+
     /** 一次解读只发送预览中的问句与可比区间，不接入会话回放或工具。 */
     fun analysisBody(model: String, input: JSONObject): JSONObject {
         require(input.opt("consent") == true)

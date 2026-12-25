@@ -146,6 +146,7 @@ class AssistantSessionStore(context: Context) {
 
     private fun write(session: JSONObject) {
         val id = session.getString("id")
+        session.put("sessionRevision", UUID.randomUUID().toString())
         val file = file(id)
         // 先写临时文件再改名，避免写入中断留下半份 JSON。
         val temp = File(directory, "$id.tmp")

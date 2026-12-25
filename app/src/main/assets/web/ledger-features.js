@@ -305,10 +305,28 @@ const LedgerFeatures = (() => {
 
   function toggleRecordSelection(id) {
     if (!state.batchMode) return false;
-    if (state.selectedIds.has(id)) state.selectedIds.delete(id);
+    const selected = state.selectedIds.has(id);
+    if (selected) state.selectedIds.delete(id);
     else state.selectedIds.add(id);
-    syncBatchUI();
+    const node = document.querySelector(`#entries [data-record="${id}"]`);
+    if (node) node.classList.toggle('is-batch-selected', !selected);
+    updateBatchSummary();
     return true;
+  }
+
+  function updateBatchSummary() {
+    const dock = el('ledger-batch-dock');
+    const count = state.selectedIds.size;
+    let sum = 0;
+    if (count && typeof records !== 'undefined') {
+      for (let i = 0; i < records.length; i += 1) {
+        const r = records[i];
+        if (state.selectedIds.has(r.id)) sum += Number(r.amountCents || 0);
+      }
+    }
+    const label = el('lf-batch-count');
+    if (label) label.textContent = count ? `已选 ${count} 笔 · ¥${fmt(sum)}` : '点击下方账单进行多选';
+    if (dock) dock.querySelectorAll('button').forEach((btn) => (btn.disabled = count === 0));
   }
 
   function syncBatchUI() {
@@ -319,18 +337,15 @@ const LedgerFeatures = (() => {
     if (!bar || !dock) return;
     bar.hidden = !state.batchMode;
     dock.hidden = !state.batchMode;
+    if (!state.batchMode) {
+      document.querySelectorAll('#entries .is-batch-selected').forEach((node) => node.classList.remove('is-batch-selected'));
+      return;
+    }
     document.querySelectorAll('#entries [data-record]').forEach((node) => {
       const id = Number(node.dataset.record);
-      node.classList.toggle('is-batch-selected', state.batchMode && state.selectedIds.has(id));
+      node.classList.toggle('is-batch-selected', state.selectedIds.has(id));
     });
-    if (!state.batchMode) return;
-    const count = state.selectedIds.size;
-    const sum = (typeof records !== 'undefined' ? records : [])
-      .filter((r) => state.selectedIds.has(r.id))
-      .reduce((acc, r) => acc + Number(r.amountCents || 0), 0);
-    const label = el('lf-batch-count');
-    if (label) label.textContent = count ? `已选 ${count} 笔 · ¥${fmt(sum)}` : '点击下方账单进行多选';
-    dock.querySelectorAll('button').forEach((btn) => (btn.disabled = count === 0));
+    updateBatchSummary();
   }
 
   function selectAllVisible() {

@@ -2,6 +2,8 @@ package net.ankio.ledger.assistant
 
 import net.ankio.ledger.assistant.AssistantQueryService.Filters
 import net.ankio.ledger.core.GroupTotal
+import net.ankio.ledger.core.LedgerAnalysisPlanner
+import net.ankio.ledger.core.LedgerAnalysisPlanner.CashFlow
 import net.ankio.ledger.core.LedgerInsights
 import net.ankio.ledger.core.Money
 import net.ankio.ledger.core.SpendingPatterns
@@ -94,14 +96,9 @@ internal class AssistantInsights(
             .put("calculatedAt", System.currentTimeMillis())
         val explanation = when (kind) {
             "attribution", "frequency" -> {
-                val options = JSONObject(args.toString())
-                if (previous != null && !args.optBoolean("reset") && baseKeys.none(args::has) &&
-                    previous.optString("from") == f.from.toString() && previous.optString("through") == f.through.toString()) {
-                    for (key in baseKeys) if (previous.has(key)) options.put(key, previous.get(key))
-                }
+                val options = comparisonOptions(args, f, previous)
                 val bases = comparisonPeriods(f, options, now)
-                if (bases.size == 3) carry.put("baseline", "recent_three_months")
-                else carry.put("baseFrom", bases.first().from.toString()).put("baseThrough", bases.first().through.toString())
+                carry.writeBaseline(bases)
                 compare(card, kind, f, bases)
             }
             "budget" -> budget(card, f)
@@ -110,6 +107,100 @@ internal class AssistantInsights(
         }
         return JSONObject().put("status", "ok").put("card", card.put("explanation", explanation))
             .put("query", JSONObject().put("from", f.from.toString()).put("through", f.through.toString()))
+    }
+
+    fun validateSavings(args: JSONObject, filters: Set<String>) {
+        val copy = JSONObject(args.toString())
+        val direction = copy.remove("direction")
+        require(direction == null || direction == "" || direction == "both") { "结余分析同时统计收入和支出" }
+        validate(copy.put("kind", "frequency"), filters)
+    }
+
+    fun savings(args: JSONObject, f: Filters, previous: JSONObject?, incomeSources: Boolean): JSONObject {
+        if (f.reviewOnly || f.direction.isNotEmpty()) return unsupported("只支持已入账的收支结余，请同时查询收入和支出")
+        val options = comparisonOptions(args, f, previous)
+        if (baseKeys.none(options::has)) options.put("baseline", "previous_period")
+        val bases = comparisonPeriods(f, options, today())
+        val periods = listOf(f) + bases
+        val detail = service.detailArgs(f)
+        detail.getJSONObject("carry").put("insightKind", "savings").writeBaseline(bases)
+        val card = JSONObject().put("schemaVersion", 1).put("kind", "insight").put("insightKind", "savings")
+            .put("title", "账面结余变化").put("from", f.from.toString()).put("through", f.through.toString())
+            .put("detail", detail).put("filters", f.labels()).put("sections", JSONArray())
+            .put("calculatedAt", System.currentTimeMillis())
+        val totals = periods.map { checkActive(); service.totals(it) }
+        val available = periods.mapIndexed { index, period ->
+            val t = totals[index]
+            if (index == 0 || t.incomeCount > 0 || t.expenseCount > 0) true
+            else {
+                val end = if (bases.size == 3) period.from.plusMonths(1).minusDays(1) else period.through
+                val history = service.totals(Filters(period.from, end))
+                history.incomeCount > 0 || history.expenseCount > 0
+            }
+        }
+        val cashFlow = totals.map { CashFlow(it.income, it.expense) }
+        val hasHistory = available.all { it }
+        val evidence = JSONObject()
+        if (incomeSources) {
+            if (!hasHistory) return JSONObject().put("status", "no_match").put("message", "没有可比较的收入来源")
+            addIncomeSources(card, periods, totals)
+        } else {
+            val current = cashFlow.first()
+            val resultNote = if (hasHistory) "两期收支已核对。" else "基期账单历史不足。"
+            card.put("explanation", "本期账面结余 ${yuan(current.balance)}，收入 ${yuan(current.income)}，支出 ${yuan(current.expense)}。$resultNote")
+            evidence.put("cashFlow", JSONArray(periods.indices.map { i ->
+                JSONObject().put("from", periods[i].from.toString()).put("through", periods[i].through.toString())
+                    .put("income", totals[i].income).put("expense", totals[i].expense).put("hasHistory", available[i])
+            }))
+            for ((i, period) in periods.withIndex()) {
+                val label = periodLabel(i, period, bases.size == 3)
+                val title = "$label · ${period.from} 至 ${period.through}（${period.days} 天）"
+                if (!available[i]) {
+                    card.section(title, listOf(row("账单历史", "没有可比较的记录")))
+                    continue
+                }
+                val t = totals[i]
+                val flow = cashFlow[i]
+                val rate = flow.balanceRate?.let { " · 账面结余率 ${it.toPlainString()}%" }.orEmpty()
+                card.section(title, listOf(
+                    row("账面结余", yuan(flow.balance) + rate),
+                    row("收入", "${yuan(t.income)} · ${t.incomeCount} 笔")
+                        .evidence(period.copy(direction = "INCOME"), GroupTotal(t.income, t.incomeCount.toLong())),
+                    row("支出", "${yuan(t.expense)} · ${t.expenseCount} 笔")
+                        .evidence(period.copy(direction = "EXPENSE"), GroupTotal(t.expense, t.expenseCount.toLong())),
+                ))
+            }
+        }
+        return evidence.put("status", "ok").put("card", card)
+            .put("query", JSONObject().put("from", f.from.toString()).put("through", f.through.toString()))
+    }
+
+    private fun periodLabel(index: Int, period: Filters, monthly: Boolean): String = when {
+        index == 0 -> "本期"
+        monthly -> "${period.from.monthValue} 月同期"
+        else -> "基期"
+    }
+
+    private fun addIncomeSources(card: JSONObject, periods: List<Filters>, totals: List<AssistantQueryService.Totals>) {
+        val scoped = periods.map { it.copy(direction = "INCOME") }
+        val grouped = scoped.map { checkActive(); groups(it, "category") }
+        val change = LedgerInsights.changes(grouped.first(), grouped.drop(1))
+        if (grouped.indices.any { i ->
+                val aggregated = grouped[i].values.fold(GroupTotal(), GroupTotal::plus)
+                aggregated.cents != totals[i].income || aggregated.count != totals[i].incomeCount.toLong()
+            }) return
+        val monthly = periods.size == 4
+        val rows = change.groups.map { group ->
+            val baseLabel = if (monthly) "三期合计" else "基期"
+            val counts = "$baseLabel ${group.baseTotal.count} 笔 · 本期 ${group.current.count} 笔"
+            row(group.key, "${signed(group.delta)} · $counts").put("delta", group.delta).put("periods", JSONArray(scoped.mapIndexed { i, period ->
+                row(periodLabel(i, period, monthly), "").put("category", group.key)
+                    .evidence(period, grouped[i][group.key] ?: GroupTotal())
+            }))
+        }.toMutableList()
+        if (change.otherDelta != 0L) rows += row("其他净额（含舍入差）", signed(change.otherDelta)).put("delta", change.otherDelta)
+        card.section("收入分类变化（已计入收入差额）", rows)
+        card.put("incomeDelta", change.delta)
     }
 
     private fun unsupported(message: String) = JSONObject().put("status", "unsupported").put("message", message)
@@ -128,6 +219,19 @@ internal class AssistantInsights(
         if (Thread.currentThread().isInterrupted) throw CancellationException("已停止分析")
     }
 
+    private fun comparisonOptions(args: JSONObject, f: Filters, previous: JSONObject?): JSONObject =
+        JSONObject(args.toString()).also { options ->
+            if (previous != null && !args.optBoolean("reset") && baseKeys.none(args::has) &&
+                previous.optString("from") == f.from.toString() && previous.optString("through") == f.through.toString()) {
+                for (key in baseKeys) if (previous.has(key)) options.put(key, previous.get(key))
+            }
+        }
+
+    private fun JSONObject.writeBaseline(bases: List<Filters>) {
+        if (bases.size == 3) put("baseline", "recent_three_months")
+        else put("baseFrom", bases.first().from.toString()).put("baseThrough", bases.first().through.toString())
+    }
+
     private fun comparisonPeriods(f: Filters, args: JSONObject, now: LocalDate): List<Filters> {
         val thisMonth = f.from == now.withDayOfMonth(1) && f.through == now
         if (args.optString("baseline") == "recent_three_months" || thisMonth && baseKeys.none(args::has)) {
@@ -142,7 +246,7 @@ internal class AssistantInsights(
         return listOf(f.copy(from = from, through = through))
     }
 
-    private fun groups(f: Filters, by: String) = service.expenseGroups(f, by).mapValues { (_, row) ->
+    private fun groups(f: Filters, by: String) = service.analysisGroups(f, by).mapValues { (_, row) ->
         GroupTotal(row.getLong("amount"), row.getLong("count"))
     }
 
@@ -214,8 +318,26 @@ internal class AssistantInsights(
                 .divide(java.math.BigDecimal.valueOf(3), 2, java.math.RoundingMode.HALF_UP).stripTrailingZeros().toPlainString()
             val prices = if (base.count == 0L || current.count == 0L) "零笔期间不计算客单价。" else
                 "${if (monthly) "三期合计" else "基期"}平均每笔 ${yuan(requireNotNull(base.averageCents))}，本期每笔 ${yuan(requireNotNull(current.averageCents))}。"
-            val duration = if (bases.any { it.days != f.days }) "各期天数不同，请结合消费天数核对频次。" else ""
-            return "$lead$name $count 笔，本期 ${current.count} 笔。$prices$duration"
+            val equalDurations = bases.all { it.days == f.days }
+            val duration = if (!equalDurations) "各期天数不同，请结合消费天数核对频次。" else ""
+            val signals = LedgerAnalysisPlanner.frequency(current, base, bases.size, equalDurations)
+            val countSignal = when (signals.countChange) {
+                1 -> "本期消费笔数增加"
+                -1 -> "本期消费笔数减少"
+                0 -> "两期消费笔数相同"
+                else -> ""
+            }
+            val averageChange = signals.averageChange
+            val priceSignal = when {
+                averageChange == null -> ""
+                averageChange == 0 -> "平均每笔金额持平"
+                base.averageCents == current.averageCents -> "平均每笔金额变化不足 1 分"
+                averageChange > 0 -> "平均每笔金额上升"
+                else -> "平均每笔金额下降"
+            }
+            val signalsText = listOf(countSignal, priceSignal).filter(String::isNotEmpty)
+                .joinToString("，", postfix = "。").takeIf { it != "。" }.orEmpty()
+            return "$lead$name $count 笔，本期 ${current.count} 笔。$prices$signalsText$duration"
         }
         fun evidencePeriods(key: String, periodsToShow: List<Filters>, data: List<Map<String, GroupTotal>>, category: String?) =
             JSONArray(periodsToShow.mapIndexed { i, period ->
@@ -266,11 +388,13 @@ internal class AssistantInsights(
         val spent = total(f)
         val name = "${category.orEmpty()}月预算"
         val status = LedgerInsights.budget(limit, spent.cents, threshold)
+        card.put("spentCents", spent.cents)
         card.section(name, listOf(row("已用", yuan(spent.cents)).evidence(f, spent)))
         if (status == null) {
             card.put("reason", "budget_unset")
             return "未设置$name，当前支出 ${yuan(spent.cents)}。"
         }
+        card.put("limitCents", limit).put("remainingCents", status.remaining)
         val remaining = if (status.remaining < 0) "超出 ${yuan(-status.remaining)}" else "剩余 ${yuan(status.remaining)}"
         val alert = if (status.alert) "已达到 $threshold% 预警线。" else "预警线为 $threshold%。"
         return "$name ${yuan(limit)}，已用 ${yuan(spent.cents)}，$remaining。$alert"
@@ -290,6 +414,7 @@ internal class AssistantInsights(
             card.put("reason", if (f.days < 7) "insufficient_days" else "insufficient_spending")
             return "截至 ${f.through} 样本不足，至少需要 7 个完整自然日和正支出才能估算。"
         }
+        card.put("forecastCents", estimate)
         return "截至 ${f.through}，${f.days} 个完整自然日支出 ${yuan(spent.cents)}。按此日均速度估算，月底约 ${yuan(estimate)}，未另加周期扣费。"
     }
 

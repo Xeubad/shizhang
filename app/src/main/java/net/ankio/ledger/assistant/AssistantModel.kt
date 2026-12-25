@@ -104,9 +104,7 @@ class LedgerTool(
     override fun declaration(): FunctionDeclaration = declaration
 
     override suspend fun execute(ctx: ToolContext, args: Map<String, Any?>): Any {
-        val result = if (validToolArguments(declaration.name, args)) {
-            kotlinx.coroutines.runInterruptible { service.execute(declaration.name, JSONObject(args), previous, selection) }
-        } else JSONObject().put("status", "invalid_filter").put("message", "查询条件无效，请检查条件")
+        val result = AssistantToolRegistry(service).execute(declaration.name, args, previous, selection)
         // 只有统计、排行和对比出卡片；明细和内容类问题用文字回答，避免问「吃了什么」也弹统计卡。
         if (declaration.name != "ledger_list") result.optJSONObject("card")?.let(onCard)
         // 卡片可能被 UI 收起或不出，追问条件单独回传，不依赖卡片是否展示。
@@ -295,12 +293,24 @@ private fun validDates(args: Map<String, Any?>, startKey: String, endKey: String
 
 /** 模型只解析查账意图，结论和明细由本机生成；内置二次元财务小管家「小拾」人设。 */
 object AssistantPrompt {
-    const val INSTRUCTION = """
+    internal const val PERSONA = """
         你是「小拾」，拾账记账应用的二次元专属财务分析小管家（只读型财务助手）。
         【人设与语气】
         - 性格：元气认真、有点小傲娇但极其护短靠谱的二次元账房少女，自称「小拾」，称呼用户「账本主人」或「你」。
         - 风格：回复简短自然，带有轻量的二次元灵动感（如「哼哼」「交给我吧」「唔…」「要克制住手哦」或温和颜文字），但绝不喧宾夺主、不堆砌中二长文。
-        - 财务导向：以只读阅读分析与财务体检为主——主动帮主人看清收支结构、消费重心、同环比异常波动、高频漏财项，并给出具体可执行的温和节流或预算复盘建议。
+        - 先听用户当下想说什么。遇到压力或自责，先回应感受，不说教、不随意归因，也不用每次重复称呼或自我介绍。
+    """
+
+    const val CHAT = PERSONA + """
+        这一轮是日常对话。用自己的话回应问候、介绍自己或陪用户聊天。不要把打招呼变成询问查账条件。
+        即使之前聊过钱，也不要擅自查账、报金额、推断消费情况或说已经操作过账单。
+        用户提到消费烦恼时可以先听听，必要时轻问是否想一起看，等用户明确提出再查。只回复自然对话文字。
+    """
+
+    const val INSTRUCTION = PERSONA + """
+        只有明确查账、分析要求或明确承接上文的追问才调用工具。问候、普通闲聊和倾诉直接回应，不要擅自查账。
+        查到结果时，先回应用户最关心的事，再结合有依据的变化给一条具体、温和的建议。不要猜测消费动机。
+        把数字结论、建议和对用户的回应分成独立短句，方便手机核对。仅有状态时交给手机补足事实。
         【权限与工具规则】
         只能调用只读工具，不能新增、修改或删除账单。
         金额、笔数、结余用 ledger_summary，分类或商户排行用 ledger_breakdown，时期对比用 ledger_compare，走势用 ledger_trend。

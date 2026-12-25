@@ -22,6 +22,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.time.LocalDate
 import java.time.ZoneId
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -41,9 +42,8 @@ class AssistantReportUiTest {
         val sessionId = assistant.sessions.create().getString("id")
         val month = LocalDate.now().withDayOfMonth(1)
         val tag = "助手验收${System.nanoTime().toString().takeLast(8)}"
-        val requests = mutableListOf<JSONObject>()
-        val toolArgs = JSONObject().put("period", "this_month").put("baseline", "recent_three_months")
-            .put("tags", JSONArray().put(tag)).toString()
+        val transport = RejectingAssistantTransport()
+        val comparison = "这个月标签「$tag」比前三个月同期花多了吗"
 
         fun seed(date: LocalDate, amount: Long, category: String, merchant: String) {
             val at = date.atTime(1, 0).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
@@ -79,39 +79,28 @@ class AssistantReportUiTest {
             seed(month, 16300, "购物", "合成商店")
             seed(month, 6200, "交通", "合成交通")
             seed(month.minusMonths(1), 9500, "交通", "合成上月交通")
-            // 使用可控传输，任何请求都不会离开模拟器。
-            assistant.transport = object : AssistantTransport {
-                override suspend fun complete(url: String, apiKey: String, body: JSONObject): JSONObject {
-                    requests += JSONObject(body.toString())
-                    val message = when (requests.size) {
-                        1 -> JSONObject().put("tool_calls", JSONArray().put(
-                            JSONObject().put("id", "report-test").put("function", JSONObject()
-                                .put("name", "ledger_compare").put("arguments", toolArgs)),
-                        ))
-                        2 -> JSONObject().put("content", "本月支出高于近三个月月均，值得留意。\n[[cards:report]]")
-                        else -> JSONObject().put("content", "本月账目已核对，暂不生成图表。")
-                    }
-                    return JSONObject().put("choices", JSONArray().put(JSONObject().put("message", message)))
-                }
-            }
+            assistant.transport = transport
             val url = "https://assistant.example.invalid/v1"
             vision.save(false, false, "custom", url, "vision-test", 0,
                 if (wroteSyntheticKey) "synthetic-test-key" else null)
+            assistant.settings.setMode(AssistantMode.AUTO)
             assistant.settings.save(true, true, "assistant-test", url, summaryConsent = true)
-            // 授权后单击发送，原生仍不能接受缺少服务、问题和历史快照的旧调用。
+            // 原生仍拒绝缺少策略和会话版本的旧调用。
             assertTrue(assistant.ask(sessionId, "缺少发送快照") != null)
-            assertTrue(requests.isEmpty())
+            assertEquals(0, transport.calls.get())
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 val web = WebUiProbe(scenario)
                 web.await("window.LedgerUI && document.readyState === 'complete' && document.querySelector('#month h1')", 45_000)
                 web.run("go('assistant')")
                 web.await("!document.getElementById('asst-question').disabled")
                 // 走用户的输入和发送入口，让报告经过正常的保存与轮询链路。
-                web.run("document.getElementById('asst-question').value='这个月花多了吗';document.getElementById('asst-send').click()")
+                sendQuestion(web, comparison)
                 web.await("document.querySelector('.asst-report') && !document.getElementById('asst-question').disabled", 20_000)
                 val logText = web.text("document.getElementById('asst-log').textContent")
                 assertTrue(logText, logText.contains("较前三个月同期月均增加"))
                 assertTrue(web.text("document.querySelector('.asst-answer .asst-note').textContent").isNotBlank())
+                val explanation = web.text("document.querySelector('.asst-turn:last-child .asst-answer .asst-md').innerText")
+                assertTrue(explanation, Regex("""(?<![0-9])710(?:\.00)?\s*元""").containsMatchIn(explanation))
                 assertEquals("", web.text("document.getElementById('asst-question').value"))
                 assertFalse(logText, logText.contains("[[cards:"))
                 val answerOrder = web.value("(() => { const turn=document.querySelector('.asst-turn:last-child'); const answer=turn.querySelector('.asst-answer'); const note=answer.querySelector('.asst-note'); const report=answer.querySelector('.asst-report'); return Boolean(note && report && (note.compareDocumentPosition(report) & Node.DOCUMENT_POSITION_FOLLOWING)) })()")
@@ -138,7 +127,9 @@ class AssistantReportUiTest {
                 assertTrue(summaryText, summaryText.contains("4 笔 · ¥ 730"))
                 web.await("document.querySelector('#sheet-content .asst-report-update')?.textContent.includes('账本已更新')")
                 assertEquals("¥710.00", web.text("document.querySelector('.asst-report-total strong').textContent"))
-                val headingVisible = web.value("(() => { const e=document.querySelector('#sheet-title'); const r=e.getBoundingClientRect(); return r.height>0 && r.top>=0 && r.bottom<=innerHeight && getComputedStyle(e).visibility==='visible' })()")
+                val headingCheck = "(() => { const e=document.querySelector('#sheet-title'); const r=e.getBoundingClientRect(); return r.height>0 && r.top>=0 && r.bottom<=innerHeight && getComputedStyle(e).visibility==='visible' })()"
+                web.await(headingCheck)
+                val headingVisible = web.value(headingCheck)
                 val headingMetrics = web.text("""(() => { const e=document.querySelector('#sheet-title'); const r=e.getBoundingClientRect(); return JSON.stringify({rect:[r.x,r.y,r.width,r.height],visibility:getComputedStyle(e).visibility,display:getComputedStyle(e).display,open:document.querySelector('#sheet').open,classes:document.querySelector('#sheet').className}) })()""")
                 assertTrue("heading=$headingMetrics", headingVisible == "true")
                 val closeVisible = web.value("""(() => { const e=document.querySelector('#sheet .sheet-heading button[aria-label="关闭"]'); const r=e.getBoundingClientRect(); return r.width>0 && r.height>0 && r.top>=0 && r.bottom<=innerHeight && getComputedStyle(e).visibility==='visible' })()""")
@@ -147,26 +138,24 @@ class AssistantReportUiTest {
                 shot(web, "assistant-report-all", sheetOpen = true)
                 web.run("""document.querySelector('#sheet .sheet-heading button[aria-label="关闭"]').click()""")
                 web.await("!document.getElementById('sheet').open")
-                assertEquals(2, requests.size)
-                // 具名标签是模型传给工具的筛选参数，不作为数据泄露断言；只检查工具结果中的账单字段。
-                val toolPayloads = requests.flatMap { request ->
-                    val messages = request.getJSONArray("messages")
-                    (0 until messages.length()).mapNotNull { messages.optJSONObject(it) }
-                        .filter { it.optString("role") == "tool" }
-                        .map { it.optString("content") }
-                }.joinToString("\\n")
-                assertTrue("工具结果载荷应包含数字摘要", toolPayloads.isNotBlank())
-                listOf("餐饮/外卖", "购物", "交通", "合成餐厅", "合成历史账单", "后补合成账单", "备注测试原文").forEach {
-                    assertFalse("工具结果出站载荷泄露 $it", toolPayloads.contains(it))
-                }
-                assertTrue("工具结果载荷包含 summary kind", toolPayloads.contains("\"kind\":\"report\""))
-                assertTrue("匿名报告汇总字段可出站", toolPayloads.contains("\"current\":71000"))
+                assertEquals(0, transport.calls.get())
 
-                // 未带选卡标记的最终回答仍显示文字，但不应继承上一轮的报告卡。
-                web.run("document.getElementById('asst-question').value='补充说明';document.getElementById('asst-send').click()")
+                // 用户转入闲聊时，模型只收到新问题，不继承本地报告或筛选。
+                val chatRequests = CopyOnWriteArrayList<JSONObject>()
+                assistant.transport = object : AssistantTransport {
+                    override suspend fun complete(url: String, apiKey: String, body: JSONObject): JSONObject {
+                        chatRequests += JSONObject(body.toString())
+                        return chatReply("小拾在呢，慢慢聊。")
+                    }
+                }
+                sendQuestion(web, "谢谢，可以陪我聊聊吗？")
                 web.await("document.querySelectorAll('.asst-turn').length===2 && " +
                     "!document.getElementById('asst-question').disabled && " +
-                    "document.getElementById('asst-log').textContent.includes('本月账目已核对，暂不生成图表。')", 20_000)
+                    "document.getElementById('asst-log').textContent.includes('小拾在呢，慢慢聊。')", 20_000)
+                val chatBody = chatRequests.single().toString()
+                for (hidden in listOf(comparison, tag, "合成餐厅", "合成历史账单", "后补合成账单", "备注测试原文")) {
+                    assertFalse("聊天请求泄露本地报告信息 $hidden", chatBody.contains(hidden))
+                }
                 assertEquals("0", web.value("document.querySelectorAll('.asst-turn:last-child .asst-report').length"))
                 assertFalse(web.text("document.getElementById('asst-log').textContent").contains("[[cards:"))
                 shot(web, "assistant-report-text")
@@ -184,12 +173,11 @@ class AssistantReportUiTest {
                         }
                     }
                 }
-                web.run("closeSheet(false);document.getElementById('asst-question').value='再查一次';document.getElementById('asst-send').click()")
+                web.run("closeSheet(false)")
+                val stoppedQuestion = "你好，可以陪我说说话吗？"
+                sendQuestion(web, stoppedQuestion)
                 assertTrue("第三轮应进入可控传输", entered.await(10, TimeUnit.SECONDS))
-                web.run("go('ledger')")
-                web.await("page === 'ledger'")
                 assertEquals(sessionId, assistant.runningSession)
-                web.run("go('assistant')")
                 web.await("!document.getElementById('asst-stop').hidden && document.getElementById('asst-question').disabled")
                 web.run("document.getElementById('asst-stop').click()")
                 assertTrue("停止应取消传输", cancelled.await(10, TimeUnit.SECONDS))
@@ -197,20 +185,23 @@ class AssistantReportUiTest {
                     "document.getElementById('asst-log').textContent.includes('本轮已停止')")
                 assertEquals("¥710.00", web.text("document.querySelector('.asst-report-total strong').textContent"))
                 assertEquals("interrupted", assistant.sessions.load(sessionId)!!.getJSONArray("turns").getJSONObject(2).getString("state"))
+                web.run("go('ledger');go('assistant')")
+                assertEquals("¥710.00", web.text("document.querySelector('.asst-report-total strong').textContent"))
                 assertEquals("true", web.value("JSON.parse(LedgerNative.assistantSnapshot()).progress == null && !document.querySelector('.asst-progress')"))
                 // 模拟服务端在版本变化后才返回，旧回答不得成为可追问的历史。
                 assistant.transport = object : AssistantTransport {
                     override suspend fun complete(url: String, apiKey: String, body: JSONObject): JSONObject {
-                        requests += JSONObject(body.toString())
+                        chatRequests += JSONObject(body.toString())
                         app.changed()
-                        return JSONObject().put("choices", JSONArray().put(JSONObject().put("message",
-                            JSONObject().put("content", "迟到的旧结论"))))
+                        return chatReply("迟到的旧结论")
                     }
                 }
-                web.run("document.getElementById('asst-question').value='核对版本';document.getElementById('asst-send').click()")
+                val lateQuestion = "今天心情不好，想跟你聊聊"
+                sendQuestion(web, lateQuestion)
                 web.await("document.querySelectorAll('.asst-turn').length===4 && !document.getElementById('asst-question').disabled")
-                assertTrue(requests.last().toString().contains("核对版本"))
-                assertFalse(requests.last().toString().contains("再查一次"))
+                assertEquals(2, chatRequests.size)
+                assertTrue(chatRequests.last().toString().contains(lateQuestion))
+                assertFalse(chatRequests.last().toString().contains(stoppedQuestion))
                 assertFalse(web.text("document.getElementById('asst-log').textContent").contains("迟到的旧结论"))
                 assertEquals("true", web.value("JSON.parse(LedgerNative.assistantSnapshot()).progress == null && !document.querySelector('.asst-progress')"))
                 assertEquals("interrupted", assistant.sessions.load(sessionId)!!.getJSONArray("turns").getJSONObject(3).getString("state"))
@@ -225,6 +216,7 @@ class AssistantReportUiTest {
             if (wroteSyntheticKey) vision.clearApiKey()
             assistant.settings.save(priorAssistant.enabled, priorAssistant.chatConsent, priorAssistant.model,
                 priorAssistant.consentBaseUrl, summaryConsent = priorAssistant.summaryConsent)
+            assistant.settings.setMode(if (priorAssistant.localOnly) AssistantMode.LOCAL_ONLY else AssistantMode.AUTO)
             app.changed()
         }
     }
@@ -244,8 +236,7 @@ class AssistantReportUiTest {
         val sessionId = assistant.sessions.create().getString("id")
         val month = LocalDate.now().withDayOfMonth(1)
         val tag = "微额验收${System.nanoTime().toString().takeLast(8)}"
-        val toolArgs = JSONObject().put("period", "this_month").put("baseline", "recent_three_months")
-            .put("tags", JSONArray().put(tag)).toString()
+        val comparison = "这个月标签「$tag」比前三个月同期花多了吗"
 
         fun seed(date: LocalDate, amount: Long) {
             val at = date.atTime(1, 0).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
@@ -263,33 +254,25 @@ class AssistantReportUiTest {
             // 前三个月合计 4 分，本期 1 分：月均 1.33 分，差额取整为 0，但实际下降 25%。
             for ((offset, amount) in listOf(3L to 1L, 2L to 1L, 1L to 2L)) seed(month.minusMonths(offset), amount)
             seed(month, 1)
-            val requests = mutableListOf<JSONObject>()
-            assistant.transport = object : AssistantTransport {
-                override suspend fun complete(url: String, apiKey: String, body: JSONObject): JSONObject {
-                    requests += JSONObject(body.toString())
-                    val message = if (requests.size == 1) JSONObject().put("tool_calls", JSONArray().put(
-                        JSONObject().put("id", "sub-cent").put("function", JSONObject()
-                            .put("name", "ledger_compare").put("arguments", toolArgs)),
-                    )) else JSONObject().put("content", "本月支出较近三个月月均减少。\n[[cards:report]]")
-                    return JSONObject().put("choices", JSONArray().put(JSONObject().put("message", message)))
-                }
-            }
+            val transport = RejectingAssistantTransport()
+            assistant.transport = transport
             val url = "https://assistant.example.invalid/v1"
             vision.save(false, false, "custom", url, "vision-test", 0,
                 if (wroteSyntheticKey) "synthetic-test-key" else null)
+            assistant.settings.setMode(AssistantMode.AUTO)
             assistant.settings.save(true, true, "assistant-test", url, summaryConsent = true)
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 val web = WebUiProbe(scenario)
                 web.await("window.LedgerUI && document.readyState === 'complete' && document.querySelector('#month h1')", 45_000)
                 web.run("go('assistant')")
                 web.await("!document.getElementById('asst-question').disabled")
-                web.run("document.getElementById('asst-question').value='这个月花多了吗';document.getElementById('asst-send').click()")
+                sendQuestion(web, comparison)
                 web.await("document.querySelector('.asst-report') && !document.getElementById('asst-question').disabled", 20_000)
                 val compare = web.text("document.querySelector('.asst-report-compare').textContent")
                 assertTrue(compare, compare.contains("减少"))
                 assertFalse(compare, compare.contains("持平"))
                 assertTrue(compare, compare.contains("25.0%"))
-                assertEquals("两次模型请求后结束，不能重复消耗工具调用：${requests.size}", 2, requests.size)
+                assertEquals(0, transport.calls.get())
             }
         } finally {
             assistant.cancel()
@@ -301,6 +284,7 @@ class AssistantReportUiTest {
             if (wroteSyntheticKey) vision.clearApiKey()
             assistant.settings.save(priorAssistant.enabled, priorAssistant.chatConsent, priorAssistant.model,
                 priorAssistant.consentBaseUrl, summaryConsent = priorAssistant.summaryConsent)
+            assistant.settings.setMode(if (priorAssistant.localOnly) AssistantMode.LOCAL_ONLY else AssistantMode.AUTO)
             app.changed()
         }
     }
@@ -311,11 +295,8 @@ class AssistantReportUiTest {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val app = instrumentation.targetContext.applicationContext as LedgerApp
         val assistant = app.assistant
-        val vision = app.visionSettings
-        val priorVision = vision.config()
         val priorAssistant = assistant.settings.config()
         val priorTransport = assistant.transport
-        val wroteSyntheticKey = !priorVision.hasApiKey
         val ids = mutableListOf<Long>()
         val sessionId = assistant.sessions.create().getString("id")
         val month = LocalDate.now().withDayOfMonth(1)
@@ -346,32 +327,16 @@ class AssistantReportUiTest {
             listOf("合成面馆", "合成烧烤", "合成火锅", "合成奶茶", "合成咖啡",
                 "合成甜品", "合成水果", "合成早餐", "合成晚饭", "合成夜宵")
                 .forEachIndexed { i, merchant -> seed(1000L * (i + 1), merchant) }
-            val toolArgs = JSONObject().put("period", "this_month").put("tags", JSONArray().put(tag)).toString()
-            // 第一次返回工具调用，第二次给文字收尾；一直返回工具调用会打到次数上限。
-            var calls = 0
-            assistant.transport = object : AssistantTransport {
-                override suspend fun complete(url: String, apiKey: String, body: JSONObject): JSONObject {
-                    val message = if (calls++ == 0) {
-                        JSONObject().put("tool_calls", JSONArray().put(
-                            JSONObject().put("id", "summary-test").put("function", JSONObject()
-                                .put("name", "ledger_list").put("arguments", toolArgs)),
-                        ))
-                    } else {
-                        JSONObject().put("content", "查到了")
-                    }
-                    return JSONObject().put("choices", JSONArray().put(JSONObject().put("message", message)))
-                }
-            }
-            val url = "https://assistant.example.invalid/v1"
-            vision.save(false, false, "custom", url, "vision-test", 0,
-                if (wroteSyntheticKey) "synthetic-test-key" else null)
-            assistant.settings.save(true, true, "assistant-test", url, summaryConsent = true)
+            val transport = RejectingAssistantTransport()
+            assistant.transport = transport
+            assistant.settings.setMode(AssistantMode.LOCAL_ONLY)
+            assistant.settings.save(true, false, "", "")
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 val web = WebUiProbe(scenario)
                 web.await("window.LedgerUI && document.readyState === 'complete' && document.querySelector('#month h1')", 45_000)
                 web.run("go('assistant')")
                 web.await("!document.getElementById('asst-question').disabled")
-                web.run("document.getElementById('asst-question').value='这个月我吃了什么';document.getElementById('asst-send').click()")
+                sendQuestion(web, "这个月标签「$tag」我吃了什么")
                 web.await("document.getElementById('asst-log').textContent.includes('主要花在') && " +
                     "!document.getElementById('asst-question').disabled", 20_000)
                 val text = web.text("document.getElementById('asst-log').textContent")
@@ -380,6 +345,7 @@ class AssistantReportUiTest {
                 // 金额最高的三家必须排在最前，不能按流水顺序列举。
                 val top = text.substringAfter("主要花在：")
                 assertTrue("top=$top", top.startsWith("合成夜宵(100.00元)"))
+                assertEquals(0, transport.calls.get())
                 shot(web, "assistant-summary")
             }
         } finally {
@@ -387,12 +353,18 @@ class AssistantReportUiTest {
             assistant.transport = priorTransport
             assistant.sessions.delete(sessionId)
             ids.forEach(app.store::delete)
-            vision.save(priorVision.enabled, priorVision.consent, priorVision.provider, priorVision.baseUrl,
-                priorVision.model, priorVision.retries, null)
-            if (wroteSyntheticKey) vision.clearApiKey()
             assistant.settings.save(priorAssistant.enabled, priorAssistant.chatConsent, priorAssistant.model,
                 priorAssistant.consentBaseUrl, summaryConsent = priorAssistant.summaryConsent)
+            assistant.settings.setMode(if (priorAssistant.localOnly) AssistantMode.LOCAL_ONLY else AssistantMode.AUTO)
             app.changed()
         }
     }
+
+    private fun sendQuestion(web: WebUiProbe, question: String) {
+        web.run("document.getElementById('asst-question').value=${JSONObject.quote(question)};document.getElementById('asst-send').click()")
+    }
+
+    private fun chatReply(text: String): JSONObject = JSONObject().put("choices", JSONArray().put(
+        JSONObject().put("message", JSONObject().put("role", "assistant").put("content", text)),
+    ))
 }

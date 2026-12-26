@@ -240,7 +240,7 @@ const AssistantScreen = (() => {
     let config;
     try { config = JSON.parse(bridge.assistantSnapshot()); }
     catch (_) { return analysisReady(localOnly); }
-    if (!config?.allowed) return analysisReady('请先在助手设置中确认模型及统计摘要授权。');
+    if (!config?.allowed) return analysisReady('请先在 AI 中心开启账本助手并授权统计摘要。');
     const {baseUrl, model} = config;
     const {metric, revision, comparison: {current, previous}} = context;
     if (![current, previous].every(slice => Number.isSafeInteger(slice.amountCents) &&
@@ -328,6 +328,8 @@ const AssistantScreen = (() => {
 
   /* ---------- 数据 ---------- */
 
+  const canChat = (cfg = snapshot) => !!cfg?.canUseChatModel;
+
   function readSnapshot() {
     snapshot = JSON.parse(bridge.assistantSnapshot());
     return snapshot;
@@ -341,7 +343,7 @@ const AssistantScreen = (() => {
     const list = snapshot?.sessions || [];
     if (currentId && list.some((item) => item.id === currentId)) return currentId;
     currentId = list[0]?.id || null;
-    if (!currentId && snapshot?.canUseLocal) {
+    if (!currentId && canChat()) {
       const created = JSON.parse(bridge.assistantNew());
       currentId = created.ok ? created.session.id : null;
       // 新建后重读列表，否则首次进入会显示「还没有对话」。
@@ -368,6 +370,16 @@ const AssistantScreen = (() => {
     startPolling();
   }
 
+  function refresh() {
+    if (!visible) return;
+    readSnapshot();
+    busy = !!snapshot.runningSession;
+    if (busy) currentId = snapshot.runningSession;
+    ensureSession();
+    session = currentId ? readSession(currentId) : null;
+    draw();
+  }
+
   function close() {
     if (visible && busy) bridge.assistantCancel();
     visible = false;
@@ -391,11 +403,11 @@ const AssistantScreen = (() => {
       const running = !!snapshot.runningSession;
       busy = running;
       if (running || before || policyRevision !== snapshot.policyRevision) {
+        if (policyRevision !== snapshot.policyRevision) ensureSession();
         session = currentId ? readSession(currentId) : null;
         drawList();
         drawLog();
         drawComposer();
-        if (policyRevision !== snapshot.policyRevision) drawSetup();
         if (running || before) scrollLatest();
       }
       if (!running && Date.now() > pollDeadline) {
@@ -417,7 +429,6 @@ const AssistantScreen = (() => {
     drawList();
     drawLog();
     drawComposer();
-    drawSetup();
   }
 
   /** 会话按最后活动时间分组，和列表本身的时间倒序一致。 */
@@ -490,13 +501,46 @@ const AssistantScreen = (() => {
     return `<div class="asst-progress" role="status">${steps.join('')}<strong>正在${stages[stage]}…</strong></div>`;
   }
 
+  function unconfiguredCopy() {
+    const cfg = snapshot || {};
+    if (!cfg.assistantEnabled) {
+      return {
+        title: '账本助手未开启',
+        desc: '请在「AI 中心」开启账本助手并完成授权后开始对话。',
+      };
+    }
+    const hasService = Boolean(cfg.baseUrl && cfg.model && cfg.hasApiKey && !cfg.apiKeyBroken);
+    if (!hasService) {
+      return {
+        title: cfg.apiKeyBroken ? 'AI 模型 Key 已失效' : '请先配置 AI 模型服务',
+        desc: '请在「AI 中心」填写服务地址、模型名称与 API Key，并开启账本助手授权。',
+      };
+    }
+    return {
+      title: '请先授权账本助手发送对话',
+      desc: '请在「AI 中心」勾选「允许向当前服务发送对话」并保存配置。',
+    };
+  }
+
   function drawLog() {
     const box = el('asst-log');
     if (!box) return;
     const turns = session?.turns || [];
+    const ready = canChat();
     updateProgress(turns);
     if (turns.length === 0) {
       renderedTurns = 0;
+      if (!ready) {
+        const copy = unconfiguredCopy();
+        box.innerHTML = `<div class="asst-unconfigured">
+          <div class="asst-unconfigured-icon" aria-hidden="true"><i class="fa-solid fa-wand-magic-sparkles"></i></div>
+          <h2>${escapeHtml(copy.title)}</h2>
+          <p>${escapeHtml(copy.desc)}</p>
+          <button type="button" id="asst-go-ai" class="asst-go-ai-btn">前往 AI 中心配置</button>
+        </div>`;
+        el('asst-go-ai').onclick = openSharedAiSettings;
+        return;
+      }
       box.innerHTML = `<div class="asst-empty">
         <p>试试这样问：</p>
         <button type="button" data-q="这个月外卖花了多少">这个月外卖花了多少</button>
@@ -504,13 +548,21 @@ const AssistantScreen = (() => {
         <button type="button" data-q="这个月支出按分类排行">这个月支出按分类排行</button>
       </div>`;
       box.querySelectorAll('[data-q]').forEach((button) => {
-        button.disabled = busy || setupRequested || !snapshot?.canUseLocal;
+        button.disabled = busy || !ready;
         button.onclick = () => send(button.dataset.q);
       });
       return;
     }
-    box.innerHTML = turns.map((turn, i) => renderTurn(turn, i >= renderedTurns, `${session.id}:${i}`, i)).join('');
+    const banner = !ready ? (() => {
+      const copy = unconfiguredCopy();
+      return `<div class="asst-unconfigured-banner" role="status">
+        <span>${escapeHtml(copy.title)}，需在 AI 中心完成配置后继续提问。</span>
+        <button type="button" id="asst-go-ai">前往配置</button>
+      </div>`;
+    })() : '';
+    box.innerHTML = turns.map((turn, i) => renderTurn(turn, i >= renderedTurns, `${session.id}:${i}`, i)).join('') + banner;
     renderedTurns = turns.length;
+    if (el('asst-go-ai')) el('asst-go-ai').onclick = openSharedAiSettings;
     box.querySelectorAll('[data-detail]').forEach((button) => {
       button.onclick = () => openDetail(JSON.parse(button.dataset.detail));
     });
@@ -533,7 +585,7 @@ const AssistantScreen = (() => {
     // 澄清候选：点选后按原问句重跑，候选由本地提交，模型不参与选择。
     box.querySelectorAll('[data-choice-value]').forEach((button) => {
       const index = Number(button.dataset.choiceIndex);
-      button.disabled = index !== turns.length - 1 || busy || setupRequested || !snapshot?.canUseLocal;
+      button.disabled = index !== turns.length - 1 || busy || !ready;
       button.onclick = () => {
         if (!button.isConnected || button.disabled) return;
         const choice = {index, field: button.dataset.choiceField, value: button.dataset.choiceValue};
@@ -580,7 +632,7 @@ const AssistantScreen = (() => {
       button.onclick = () => { if (button.isConnected) send(button.dataset.q); };
     });
     box.querySelectorAll('[data-q],[data-insight-selection]').forEach(button => {
-      button.disabled = busy || setupRequested || !snapshot?.canUseLocal;
+      button.disabled = busy || !ready;
     });
   }
 
@@ -625,7 +677,7 @@ const AssistantScreen = (() => {
       : '';
     const followUps = followUpsFor(turn);
     const chatFailure = state === 'failed' && turn.errorDetail === 'ChatUnavailable';
-    const latest = !busy && !setupRequested && snapshot?.canUseLocal && index === session.turns.length - 1;
+    const latest = !busy && canChat() && index === session.turns.length - 1;
     const pending = latest && state === 'completed' && turn.pendingAction?.label && turn.pendingAction?.question
       ? turn.pendingAction : null;
     const retry = latest && snapshot?.canUseChatModel && chatFailure && turn.retryable === true;
@@ -995,143 +1047,41 @@ const AssistantScreen = (() => {
     }[status] || '';
   }
 
-  let setupRequested = false;
-
   function drawComposer() {
     const config = snapshot || {};
     composerPolicyRevision = config.policyRevision;
-    const enabled = !!config.canUseChatModel;
-    const setupOpen = !enabled || setupRequested;
+    const enabled = canChat(config);
     const input = el('asst-question');
-    input.disabled = setupOpen || busy;
+    if (!input) return;
+    input.disabled = !enabled || busy;
     el('asst-send').hidden = busy;
     el('asst-stop').hidden = !busy;
     el('asst-send').disabled = input.disabled;
     el('asst-new').disabled = !enabled;
-    input.placeholder = enabled ? '问一句…' : '请先配置并授权 AI 模型';
-    el('assistant').classList.toggle('setup-open', setupOpen);
+    input.placeholder = enabled ? '问一句…' : '请先在 AI 中心开启并授权账本助手';
   }
 
   function openSharedAiSettings() {
-    setupRequested = false;
-    if (typeof go === 'function') go('settings');
-    if (typeof openSettingsPanel === 'function') {
+    if (typeof openAiCenterPanel === 'function') {
+      openAiCenterPanel();
+    } else if (typeof openSettingsPanel === 'function') {
       if (typeof drawVisionAi === 'function') drawVisionAi();
-      openSettingsPanel('vision-ai', 'AI', '管理模型服务、视觉识别和 Token 用量');
+      openSettingsPanel('vision-ai', 'AI 中心', '统一管理模型服务、账本助手与 Token 消耗');
     } else if (typeof go === 'function') {
       go('vision-ai');
     }
   }
 
-  function showSettings() {
-    setupRequested = true;
-    readSnapshot();
-    draw();
-  }
-
-  function drawSetup() {
-    const box = el('asst-setup');
-    const config = snapshot || {};
-    const toggle = el('asst-settings');
-    box.hidden = !!config.canUseLocal && !setupRequested;
-    toggle.setAttribute('aria-expanded', String(!box.hidden));
-    if (box.hidden) return;
-
-    const baseUrl = config.baseUrl || '';
-    const model = config.model || '';
-    const hasService = Boolean(baseUrl && model && config.hasApiKey && !config.apiKeyBroken);
-    const statusText = config.apiKeyBroken ? 'API Key 已失效' : hasService ? '已配置' : '未配置';
-    const historyLimit = Number.isInteger(config.historyLimit) ? config.historyLimit : 6;
-
-    box.innerHTML = `
-      <label class="asst-field"><input type="checkbox" id="asst-enabled" ${config.assistantEnabled ? 'checked' : ''}> 开启账本助手</label>
-      <p class="asst-warn" id="asst-disclosure">自动模式下，常用查账在本机完成。需要模型协助时，按下方授权发送本轮问题原文，并在最近 ${historyLimit} 个已完成的对话轮次内，仅回放已向同一服务发送过的问句与状态。统计摘要仅含日期、金额、笔数、收支方向和匿名分组。商户、分类名称、备注、账户、标签、截图、逐笔记录、预算与预测留在本机，主动写入本轮问题的文字按对话授权处理。</p>
-      <label class="asst-field"><input type="checkbox" id="asst-chat-consent" ${config.chatConsent ? 'checked' : ''} ${hasService || config.chatConsent ? '' : 'disabled'}> 允许向当前服务发送对话</label>
-      <label class="asst-field"><input type="checkbox" id="asst-summary-consent" ${config.summaryConsent ? 'checked' : ''} ${config.chatConsent ? '' : 'disabled'}> 允许随对话发送统计摘要</label>
-      <div class="asst-shared-card">
-        <div class="asst-shared-head">
-          <span class="asst-shared-badge">模型服务</span>
-          <span class="asst-shared-state${hasService ? ' is-ready' : ''}">${statusText}</span>
-        </div>
-        <div class="asst-shared-meta">
-          <div><span>当前模型</span><b>${escapeHtml(model || '未填写模型')}</b></div>
-          <div><span>服务地址</span><small class="asst-address" id="asst-service-address">${escapeHtml(baseUrl || '未配置服务地址')}</small></div>
-        </div>
-        <button type="button" id="asst-open-ai" class="asst-link-btn">前往「我的 → AI」${hasService ? '管理模型' : '配置模型'}</button>
-      </div>
-      <div class="asst-actions">
-        <button type="button" id="asst-save">保存设置</button>
-        ${config.canUseChatModel ? '<button type="button" id="asst-test">测试连接</button>' : ''}
-        ${config.canUseChatModel && config.canSendSummary ? '<button type="button" id="asst-probe">测试工具能力</button>' : ''}
-      </div>
-      <p class="muted small" id="asst-test-result" role="status">${escapeHtml(config.testResult || '')}</p>`;
-    el('asst-open-ai').onclick = openSharedAiSettings;
-    el('asst-chat-consent').onchange = (event) => {
-      const summary = el('asst-summary-consent');
-      summary.disabled = !event.currentTarget.checked;
-      if (summary.disabled) summary.checked = false;
-    };
-    el('asst-save').onclick = () => savePolicy(config, {
-      enabled: el('asst-enabled').checked,
-      chatConsent: el('asst-chat-consent').checked,
-      summaryConsent: el('asst-summary-consent').checked,
-    }, true);
-    if (el('asst-test')) el('asst-test').onclick = () => test(false);
-    if (el('asst-probe')) el('asst-probe').onclick = () => test(true);
-  }
-
-  function savePolicy(config, changes, fromSetup = false) {
-    const result = JSON.parse(bridge.saveAssistant(JSON.stringify({
-      enabled: !!config.assistantEnabled,
-      mode: config.mode || 'auto',
-      chatConsent: !!config.chatConsent,
-      summaryConsent: !!config.summaryConsent,
-      model: config.model || '',
-      baseUrl: config.baseUrl || '',
-      policyRevision: config.policyRevision,
-      ...changes,
-    })));
-    readSnapshot();
-    if (result.ok === false) {
-      if (result.addressChanged || config.policyRevision !== snapshot.policyRevision) draw();
-      else drawComposer();
-      const message = result.error || '保存失败';
-      const status = fromSetup && el('asst-test-result');
-      if (status) status.textContent = message;
-      else notify(message);
-      return;
-    }
-    if (fromSetup) setupRequested = false;
-    busy = !!snapshot.runningSession;
-    ensureSession();
-    session = currentId ? readSession(currentId) : null;
-    draw();
-    if (!fromSetup) scrollLatest();
-  }
-
-  function test(withTools) {
-    el('asst-test-result').textContent = '测试中…';
-    bridge.testAssistant(withTools);
-    setTimeout(() => {
-      readSnapshot();
-      if (el('asst-test-result')) el('asst-test-result').textContent = snapshot?.testResult || '测试中…';
-    }, 1200);
-    setTimeout(() => {
-      readSnapshot();
-      if (el('asst-test-result')) el('asst-test-result').textContent = snapshot?.testResult || '';
-    }, 4000);
-  }
-
   function send(question) {
     const text = (question ?? el('asst-question').value).trim();
-    if (!text || busy || setupRequested) return;
+    if (!text || busy || !canChat()) return;
     if (!currentId && ensureSession()) session = readSession(currentId);
     previewChat(text, {keepDraft: question !== undefined});
   }
 
   function chatApproval(question, {choice, insightSelection, retryIndex, pendingIndex}) {
     const config = readSnapshot();
-    if (!config.canUseLocal || config.runningSession || !currentId || typeof config.policyRevision !== 'string' ||
+    if (!canChat(config) || config.runningSession || !currentId || typeof config.policyRevision !== 'string' ||
         config.policyRevision !== composerPolicyRevision) return null;
     const current = readSession(currentId);
     if (!current || typeof current.sessionRevision !== 'string' || current.id !== session?.id ||
@@ -1162,7 +1112,7 @@ const AssistantScreen = (() => {
   }
 
   function previewChat(question, action = {}) {
-    if (busy || setupRequested || !question) return;
+    if (busy || !question) return;
     if (question.length > 500) return notify('问题请控制在 500 字以内');
     const payload = chatApproval(question, action);
     if (!payload) {
@@ -1295,11 +1245,6 @@ const AssistantScreen = (() => {
   }
 
   function bind() {
-    el('asst-settings').onclick = () => {
-      setupRequested = !setupRequested;
-      readSnapshot();
-      draw();
-    };
     el('asst-send').onclick = () => send();
     el('asst-stop').onclick = stop;
     el('asst-new').onclick = newSession;
@@ -1323,5 +1268,5 @@ const AssistantScreen = (() => {
     return String(value ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
   }
 
-  return { open, close, bind, showSettings, showStatistics, refreshStatistics, statisticsContext };
+  return { open, close, bind, refresh, showStatistics, refreshStatistics, statisticsContext };
 })();

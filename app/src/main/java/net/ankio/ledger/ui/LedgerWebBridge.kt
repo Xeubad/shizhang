@@ -1712,7 +1712,7 @@ class LedgerWebBridge(private val activity: MainActivity) {
             }
             val model = settings.resolvedConfig(service).model
             if (enabled && consent) {
-                checkInput(service.baseUrl.isNotBlank() && service.hasApiKey && model.isNotBlank(), "请先在「我的 → AI」填写模型服务")
+                checkInput(service.baseUrl.isNotBlank() && service.hasApiKey && model.isNotBlank(), "请先在「我的 → AI 中心」填写模型服务")
             }
             checkInput(!summaryConsent || consent, "发送统计摘要前请先授权对话")
             settings.save(enabled, consent, model, service.baseUrl, summaryConsent)

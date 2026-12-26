@@ -1,6 +1,7 @@
 #settings .payment-settings {position:relative}
 #settings #timing-entry {display:flex;align-items:center;justify-content:space-between;width:100%;min-height:44px;padding:10px 0 0;margin-top:10px;border-top:1px solid var(--line,#e5e9ed);font-size:14px;color:var(--ink,#202632);text-align:left}
 #timing-entry small {font-size:12px;color:var(--muted,#687486)}
+#timing-entry .chevron {margin-left:auto;font-size:20px;color:var(--muted,#8297a8)}
 .pt-history,#payment-timing-detail {font-size:14px;color:var(--ink,#202632);font-variant-numeric:tabular-nums}
 #payment-timing-detail {order:4;flex:none;margin:0 0 16px;padding:0 14px;background:var(--soft,#f7f9fc);border-radius:16px}
 #payment-timing-detail[hidden] {display:none!important}

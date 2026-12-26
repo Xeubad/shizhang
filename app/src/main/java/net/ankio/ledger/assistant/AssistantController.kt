@@ -295,7 +295,7 @@ class AssistantController(private val app: LedgerApp) {
         job = app.scope.launch(start = CoroutineStart.LAZY) {
             val task = try {
                 if (access() == null) {
-                    HarnessTurn(AssistantResult("failed", error = "请先在「我的 → AI」配置模型并在助手设置中授权后再提问。"))
+                    HarnessTurn(AssistantResult("failed", error = "请先在「我的 → AI 中心」配置模型并开启账本助手授权后再提问。"))
                 } else {
                     val zone = java.time.ZoneId.systemDefault()
                     val today = java.time.LocalDate.now(zone)

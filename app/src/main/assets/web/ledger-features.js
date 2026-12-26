@@ -126,20 +126,8 @@ const LedgerFeatures = (() => {
       const lock = state.privacyLock || {};
       lockState.textContent = lock.enabled ? '已开启' : (lock.hideInRecents ? '仅后台遮罩' : '未开启');
     }
-    const backupBtn = el('backup');
-    if (backupBtn && cb) {
-      let badge = backupBtn.querySelector('.lf-stale-hint');
-      if (cb.staleBackup && cb.remindDays > 0) {
-        if (!badge) {
-          badge = document.createElement('span');
-          badge.className = 'entry-state lf-stale-hint';
-          backupBtn.querySelector('.chevron')?.before(badge);
-        }
-        badge.textContent = cb.daysSinceBackup >= 0 ? `${cb.daysSinceBackup} 天未备份` : '尚未云备份';
-      } else if (badge) {
-        badge.remove();
-      }
-    }
+    const staleBadge = el('backup')?.querySelector('.lf-stale-hint');
+    if (staleBadge) staleBadge.remove();
   }
 
   /* ==================== 1.1 分类预算与预警 ==================== */

@@ -9,10 +9,8 @@
 /* 整页固定高度、只有对话区滚动，输入栏才能像聊天软件一样钉在屏幕底部。 */
 .screen-assistant.mobile-active{display:flex;flex-direction:column;gap:12px;height:100%;overflow:hidden;
   background:var(--page,#fff);color:var(--ink,#15181d);padding:14px 16px max(10px,env(safe-area-inset-bottom))}
-/* 设置面板展开时没有对话可钉，退回整页滚动，避免配置项被裁掉。 */
-.screen-assistant.mobile-active.setup-open{height:auto;min-height:100%;overflow-y:auto}
-/* 顶部标题与会话条不参与收缩，否则会被日志区挤扁。 */
-.screen-assistant .v21-header,.screen-assistant .asst-setup{flex-shrink:0}
+/* 顶部标题不参与收缩，否则会被日志区挤扁。 */
+.screen-assistant .v21-header{flex-shrink:0}
 /* 聊天页的标题是导航不是主视觉：压到一行，把空间让给对话。 */
 .screen-assistant .v21-header{padding:0 0 2px;min-height:0}
 .screen-assistant .v21-header h1{font-size:21px;font-weight:700;letter-spacing:0;margin:0 0 1px}
@@ -93,13 +91,30 @@
 
 /* 对话区：助手回复不套气泡，直接用文本和卡片。 */
 /* 只有这里滚动：flex:1 撑满剩余高度，min-height:0 是让它在 flex 列里真正可滚的关键。 */
-.asst-log{flex:1 1 auto;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:18px;padding:2px 0 8px}
+.asst-log{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;
+  touch-action:pan-y;display:flex;flex-direction:column;gap:18px;padding:2px 0 8px}
 /* 空态居中，建议问句做成浅底 chip，和对话里的会话条同一语言。 */
 .asst-empty{display:flex;flex-direction:column;gap:9px;margin:auto 0;align-items:center;padding:12px 0}
-.asst-empty p{margin:0 0 5px;font-size:13px;color:#9aa1ab}
-.asst-empty button{padding:9px 17px;border-radius:18px;background:#f2f4f6;color:#3f4650;
+.asst-empty p{margin:0 0 5px;font-size:13px;color:var(--muted,#9aa1ab)}
+.asst-empty button{padding:9px 17px;border-radius:18px;background:var(--soft,#f2f4f6);color:var(--ink,#3f4650);
   font-size:13.5px;text-align:center}
-.asst-empty button:active{background:#e6e9ec}
+.asst-empty button:active{background:var(--selected,#e6e9ec)}
+
+/* 未配置/未授权时的轻量引导卡，保留对话区可滚动与清晰入口。 */
+.asst-unconfigured{display:flex;flex-direction:column;align-items:center;text-align:center;gap:10px;
+  margin:auto 0;padding:24px 18px;border-radius:18px;border:1px solid var(--line,#e6e8eb);
+  background:var(--surface,#fff);color:var(--ink,#15181d)}
+.asst-unconfigured-icon{width:46px;height:46px;border-radius:14px;display:grid;place-items:center;
+  background:var(--selected,#d8f2ea);color:var(--accent,#16866c);font-size:20px}
+.asst-unconfigured h2{margin:0;font-size:16px;font-weight:700;color:var(--ink,#15181d)}
+.asst-unconfigured p{margin:0;font-size:13px;line-height:1.6;color:var(--muted,#64748b);max-width:280px}
+.asst-go-ai-btn{margin-top:4px;min-height:42px;padding:9px 20px;border-radius:12px;border:0;
+  background:var(--action,#16866c);color:var(--on-action,#fff);font-size:14px;font-weight:600}
+.asst-unconfigured-banner{display:flex;align-items:center;justify-content:space-between;gap:10px;
+  padding:10px 12px;border-radius:12px;border:1px solid var(--line,#e6e8eb);background:var(--soft,#f4f7f6);
+  font-size:12.5px;color:var(--muted,#64748b);line-height:1.5}
+.asst-unconfigured-banner button{flex:none;min-height:34px;padding:4px 12px;border-radius:9px;border:0;
+  background:var(--action,#16866c);color:var(--on-action,#fff);font-size:12.5px;font-weight:600}
 
 .asst-turn{display:flex;flex-direction:column;gap:10px}
 /* 只有新出现的一轮做一次极短入场；轮询重建的旧轮次不加，避免闪烁。 */
@@ -278,15 +293,15 @@
 /* 输入区固定在对话底部。 */
 .asst-composer{flex:0 0 auto;display:flex;gap:8px;align-items:flex-end;padding:0}
 .asst-composer textarea{flex:1 1 auto;min-width:0;resize:none;max-height:112px;padding:13px 16px;border-radius:23px;
-  border:1px solid #e6e8eb;background:#fff;font-size:15px;line-height:1.45;color:#15181d;
+  border:1px solid var(--line,#e6e8eb);background:var(--surface,#fff);font-size:15px;line-height:1.45;color:var(--ink,#15181d);
   box-shadow:0 2px 10px #15181d08}
-.asst-composer textarea:focus{outline:none;border-color:#16866c;box-shadow:0 0 0 3px #16866c1a}
-.asst-composer textarea:disabled{background:#f2f4f6;color:#9aa1ab}
-.asst-composer .primary{flex:0 0 auto;padding:13px 18px;border-radius:23px;border:1px solid transparent;background:#16866c;color:#fff;
+.asst-composer textarea:focus{outline:none;border-color:var(--accent,#16866c);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent,#16866c) 18%,transparent)}
+.asst-composer textarea:disabled{background:var(--soft,#f2f4f6);color:var(--muted,#9aa1ab)}
+.asst-composer .primary{flex:0 0 auto;padding:13px 18px;border-radius:23px;border:1px solid transparent;background:var(--action,#16866c);color:var(--on-action,#fff);
   font-size:14.5px;font-weight:600}
-.asst-composer .primary:disabled{background:#c9d2cf;color:#fff}
-.asst-composer button:not(.primary){flex:0 0 auto;padding:13px 18px;border-radius:23px;border:1px solid #e6e8eb;
-  background:#fff;color:#a34a3a;font-weight:600}
+.asst-composer .primary:disabled{background:var(--soft,#c9d2cf);color:var(--muted,#fff);opacity:.72}
+.asst-composer button:not(.primary){flex:0 0 auto;padding:13px 18px;border-radius:23px;border:1px solid var(--line,#e6e8eb);
+  background:var(--surface,#fff);color:var(--danger,#a34a3a);font-weight:600}
 
 /* 当前筛选的本地统计分析面板：清晰分层的卡片网格与结构化助手解读区。 */
 #stats-analysis{display:flex;flex-direction:column;gap:12px;margin-bottom:14px;padding:16px;border:1px solid var(--line);

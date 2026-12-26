@@ -418,7 +418,7 @@ html:not([data-ui-theme="native"]) body .entry-number input::placeholder {
 html:not([data-ui-theme="native"]) body :is(.subtitle,.muted,.empty-state,.record-meta,.entry-subtitle,.chevron,.share-hint,.scanning,
   .entry-note,.sheet-copy,.setting-description,.account-identity small,.ranking-meta,.stats-trend-label,
   .asst-note,.asst-session-time,.asst-empty p,.report-intro,.report-scope,.stats-top-info small),
-html:not([data-ui-theme="native"]) #settings :is(.about-app,.payment-settings > p,.shake > p,.payment-note,.account-preferences .chevron,.payment-default-category,.step,.permission,#vision-ai-entry-state),
+html:not([data-ui-theme="native"]) #settings :is(.payment-settings > p,.shake > p,.payment-note,.account-preferences .chevron,.payment-default-category,.step,.permission,#vision-ai-entry-state),
 html:not([data-ui-theme="native"]) #ledger :is(#home-change,.budget-label,.budget-status,.tag.ai),
 html:not([data-ui-theme="native"]) #stats :is(.legend-row span,.percentage,.stats-trend-types button,.stats-trend-picked *,
   .stats-summary-table th,.stats-summary-table td,.stats-trend-label),
@@ -543,13 +543,49 @@ body .category-grid button:focus-visible {outline-offset: -3px}
   opacity: 0.78 !important;
 }
 
-/* 我的 · 功能总入口分组 */
+/* 我的 · 功能总入口分组与独立主入口 */
 #settings .settings-groups {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  margin-top: 10px;
 }
-#settings .settings-group {
+#settings .settings-direct-entry {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 52px;
+  padding: 14px 16px;
+  margin: 0;
+  border-radius: 20px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+}
+#settings .settings-direct-entry > i {
+  width: 22px;
+  flex: none;
+  text-align: center;
+  color: var(--accent);
+  font-size: 16px;
+}
+#settings .settings-direct-entry > b {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--ink);
+  white-space: nowrap;
+}
+#settings .settings-direct-entry > .chevron {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 20px;
+}
+#settings .settings-group,
+#settings .settings-group.popup-preferences {
+  margin: 0;
   padding: 0;
   overflow: hidden;
   background: var(--surface);
@@ -560,6 +596,7 @@ body .category-grid button:focus-visible {outline-offset: -3px}
   display: flex;
   align-items: center;
   gap: 10px;
+  min-height: 52px;
   padding: 14px 16px;
   cursor: pointer;
   color: var(--ink);
@@ -570,6 +607,7 @@ body .category-grid button:focus-visible {outline-offset: -3px}
 }
 #settings .settings-group-head > i {
   width: 22px;
+  flex: none;
   text-align: center;
   color: var(--accent);
   font-size: 16px;
@@ -578,13 +616,10 @@ body .category-grid button:focus-visible {outline-offset: -3px}
   font-size: 15px;
   font-weight: 700;
 }
-#settings .settings-group-head > small {
-  margin-left: auto;
-  font-size: 12px;
-  color: var(--muted);
-}
 #settings .settings-group-head > .chevron {
+  margin-left: auto;
   color: var(--muted);
+  font-size: 20px;
   transition: transform 140ms ease;
 }
 #settings .settings-group[open] > .settings-group-head > .chevron {
@@ -593,18 +628,60 @@ body .category-grid button:focus-visible {outline-offset: -3px}
 #settings .settings-group-body {
   display: flex;
   flex-direction: column;
+  flex: none;
   border-top: 1px solid var(--line);
-  padding: 2px 6px 6px;
+  padding: 0 16px;
   background: transparent;
   box-shadow: none;
   border-radius: 0;
   margin: 0;
 }
-#settings .settings-group-body > button {
+#settings .settings-group-body > button,
+#settings .settings-group-body > button.about-app,
+#settings .settings-group-body > #popup-editor-entry {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 12px;
+  width: 100%;
+  min-height: 48px;
+  padding: 10px 0;
   margin: 0;
-  border-radius: 10px;
+  align-self: stretch;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.45;
+  color: var(--ink);
+  text-align: left;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
   background: transparent;
   box-shadow: none;
+}
+#settings .settings-group-body > button:last-child,
+#settings .settings-group-body > button.about-app:last-child {
+  border-bottom: 0;
+}
+#settings .settings-group-body > button > i,
+#settings .settings-group-body > #popup-editor-entry > i {
+  flex: none;
+  width: 22px;
+  margin-right: 0;
+  font-size: 17px;
+  color: var(--accent);
+  text-align: center;
+}
+#settings .settings-group-body > button > b {
+  font-weight: 500;
+  color: var(--ink);
+  white-space: nowrap;
+}
+#settings .settings-group-body > button > .chevron,
+#settings .settings-group-body > #popup-editor-entry > .chevron {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 20px;
 }
 
 /* 主页账单备注显示（对齐在标题下方，避免受 display:contents 影响掉到图标下面） */

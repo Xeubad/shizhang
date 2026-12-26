@@ -113,6 +113,7 @@ class PaymentRecognitionQueue(private val app:LedgerApp,
                 cancelTask(id)
             } catch(error:Exception) {
                 timing?.stop()
+                android.util.Log.w("PaymentRecognition", "Task #$id failed ($pkg): ${error.javaClass.simpleName}", error)
                 if(!active())cancelTask(id)
                 else {
                     val message=(error as? RecognitionException)?.userMessage?:"识别失败，请重新补录"

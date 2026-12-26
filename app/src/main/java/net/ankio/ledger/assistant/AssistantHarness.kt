@@ -92,15 +92,18 @@ internal class AssistantHarness(
                     if (kind !in existingInsights) return clarify("想看支出变化、已用预算，还是那段时间的账单？")
                     args["kind"] = kind
                 }
-                if (tool in compositeGoals) return analyze(tool, args, carry, question)
+                if (tool in compositeGoals) {
+                    val local = analyze(tool, args, carry, question)
+                    return if (carry == null && selected == null) explain(local, question) else local
+                }
                 val local = resolve(LocalQuery(tool, args), question, carry, selected)
-                if (deepExplanation.containsMatchIn(question) && carry == null && selected == null) explain(local, question) else local
+                if (carry == null && selected == null) explain(local, question) else local
             }
             is LocalIntent.Clarify -> clarify(intent.message)
             is LocalIntent.Analysis -> {
                 val carry = previous.takeIf { intent.arguments["_inherit"] == true }
                 val local = analyze(intent.goal, intent.arguments - "_inherit", carry, question)
-                if (carry == null && deepExplanation.containsMatchIn(question)) explain(local, question) else local
+                if (carry == null) explain(local, question) else local
             }
             is LocalIntent.Account -> account(intent.name)
             LocalIntent.Unknown -> when {
@@ -218,11 +221,10 @@ internal class AssistantHarness(
         val proposal = assist { AssistantModelAssist(transport).interpret(available.access, replayQuestions(available.history, question)) }
         return when (proposal) {
             is ModelProposal.Query -> {
-                // 模型提出的新范围先经确认，避免把没识别出的筛选条件静默丢掉。
+                // 经参数校验的只读查询直接执行并结合事实解读，不再打断用户二次确认。
                 val action = LocalQuery(proposal.tool, proposal.args)
-                val scope = describe(action)
-                clarify("小拾理解的查询范围是 $scope。和你想的一样吗？")
-                    .copy(offer = action, offerLabel = "按这个范围查询", source = "model")
+                val local = resolve(action, question, null, null)
+                explain(local, question)
             }
             is ModelProposal.Clarify -> clarify(AssistantNumbers.withoutUnverifiedClaims(proposal.message)
                 .ifBlank { "想看哪段时间和哪类账单？" }).copy(source = "model")

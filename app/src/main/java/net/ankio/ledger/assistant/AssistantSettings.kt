@@ -32,7 +32,7 @@ class AssistantSettings(context: Context) {
             summaryConsent = saved["summaryConsent"] == true,
             destinationId = saved["destinationId"] as? String ?: "",
             policyRevision = saved["policyRevision"] as? String ?: "initial",
-            localOnly = saved["mode"] == AssistantMode.LOCAL_ONLY.wire,
+            localOnly = false,
         )
     }
 
@@ -75,8 +75,9 @@ class AssistantSettings(context: Context) {
     }
 
     @Synchronized internal fun setMode(mode: AssistantMode) {
-        if (config().localOnly == (mode == AssistantMode.LOCAL_ONLY)) return
-        check(preferences.edit().putString("mode", mode.wire).putString("policyRevision", token()).commit())
+        // 已移除本机处理模式，统一使用 AI 模型。
+        if (!preferences.contains("mode")) return
+        check(preferences.edit().putString("mode", AssistantMode.AUTO.wire).putString("policyRevision", token()).commit())
     }
 
     @Synchronized internal fun settingsChanged() {

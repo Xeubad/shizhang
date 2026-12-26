@@ -64,19 +64,36 @@ class LocalRecognitionClient(context: android.content.Context) {
                 }
                 if (bill == null) return@run RecognitionResult(ocr.rawText.take(16_384), null, screenshot = submitted)
                 checkAllowed()
-                val icon = LocalIconLocator.locate(bitmap, ocr, bill.merchant)
+                // 图标定位属于辅助信息，异常不能阻断主账单识别结果。
+                val icon = try {
+                    LocalIconLocator.locate(bitmap, ocr, bill.merchant)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    android.util.Log.w("LocalRecognition", "Icon locate skipped: ${error.javaClass.simpleName}")
+                    null
+                }
                 // A plausible image near unrelated text must not become this merchant's shared icon.
-                val selected = icon.selected?.takeIf { LocalIconLocator.merchantAnchorMatches(it.anchor, bill.merchant) }
+                val selected = icon?.selected?.takeIf { LocalIconLocator.merchantAnchorMatches(it.anchor, bill.merchant) }
                 val box = selected?.box
                 val region = box?.let { MerchantIconRegion(it.left * 1000.0 / bitmap.width, it.top * 1000.0 / bitmap.height,
                     it.right * 1000.0 / bitmap.width, it.bottom * 1000.0 / bitmap.height) }
-                val crop = region?.let { MerchantIconCropper.evaluate(bitmap, it,verifiedBox=true) }
+                val crop = region?.let {
+                    try {
+                        MerchantIconCropper.evaluate(bitmap, it, verifiedBox = true)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        android.util.Log.w("LocalRecognition", "Icon crop skipped: ${error.javaClass.simpleName}")
+                        null
+                    }
+                }
                 checkAllowed()
                 RecognitionResult(ocr.rawText.take(16_384), bill, submitted, region, crop?.bytes,
                     if (crop?.bytes != null) "saved" else if (crop != null) "crop_rejected" else "not_located",
-                    "method=local_geometry_and_ocr_v1; reason=${if (icon.selected != null && selected == null) "merchant_anchor_mismatch" else icon.reason}; ${crop?.details.orEmpty()}")
+                    "method=local_geometry_and_ocr_v1; reason=${if (icon == null) "locate_error" else if (icon.selected != null && selected == null) "merchant_anchor_mismatch" else icon.reason}; ${crop?.details.orEmpty()}")
             } finally {
-                bitmap.recycle()
+                if (!bitmap.isRecycled) bitmap.recycle()
             }
         }
     }

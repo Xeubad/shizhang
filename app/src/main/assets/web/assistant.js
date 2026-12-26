@@ -240,8 +240,7 @@ const AssistantScreen = (() => {
     let config;
     try { config = JSON.parse(bridge.assistantSnapshot()); }
     catch (_) { return analysisReady(localOnly); }
-    if (!config?.allowed || config.mode === 'local') return analysisReady(config?.mode === 'local'
-      ? '账本助手处于仅本机模式。' : '请先在助手设置中确认模型及统计摘要授权。');
+    if (!config?.allowed) return analysisReady('请先在助手设置中确认模型及统计摘要授权。');
     const {baseUrl, model} = config;
     const {metric, revision, comparison: {current, previous}} = context;
     if (![current, previous].every(slice => Number.isSafeInteger(slice.amountCents) &&
@@ -269,7 +268,7 @@ const AssistantScreen = (() => {
       if (!confirm.isConnected || analysisId || !statisticsContext()) return;
       try {
         const latest = JSON.parse(bridge.assistantSnapshot());
-        if (!latest.allowed || latest.mode === 'local' || latest.policyRevision !== config.policyRevision ||
+        if (!latest.allowed || latest.policyRevision !== config.policyRevision ||
             latest.baseUrl !== baseUrl || latest.model !== model) {
           return analysisReady('助手的设置已变化，请重新发起解读。');
         }
@@ -656,11 +655,6 @@ const AssistantScreen = (() => {
   function turnSource(turn, hasCards) {
     if (turn.state === 'running' || turn.state === 'interrupted') return '';
     if (turn.source === 'model') return hasCards ? '模型协助解读' : '模型协助';
-    if (turn.source === 'local') return hasCards ? '本机计算' : '仅本机';
-    if (turn.source === 'local_partial') {
-      if (turn.status === 'ok') return '本机计算 · 模型解读未完成';
-      return turn.status === 'no_match' ? '仅本机 · 数据不足' : '仅本机 · 部分结果';
-    }
     return '';
   }
 
@@ -1006,27 +1000,15 @@ const AssistantScreen = (() => {
   function drawComposer() {
     const config = snapshot || {};
     composerPolicyRevision = config.policyRevision;
-    const enabled = !!config.canUseLocal;
+    const enabled = !!config.canUseChatModel;
     const setupOpen = !enabled || setupRequested;
     const input = el('asst-question');
-    const mode = el('asst-mode');
-    const local = config.mode === 'local';
-    mode.value = local ? 'local' : 'auto';
-    mode.disabled = !enabled || setupOpen;
-    mode.onchange = () => savePolicy(config, {mode: mode.value});
-    const allowedData = [];
-    if (config.canUseChatModel) allowedData.push('对话');
-    if (config.canSendSummary) allowedData.push('统计摘要');
-    el('asst-mode-note').textContent = !enabled ? '助手已关闭，可查看历史。'
-      : local ? '问题与账本数据在本机处理。'
-        : allowedData.length ? `${config.model || '已配置模型'} · 按需发送${allowedData.join('与')}`
-          : '当前在本机处理。';
     input.disabled = setupOpen || busy;
     el('asst-send').hidden = busy;
     el('asst-stop').hidden = !busy;
     el('asst-send').disabled = input.disabled;
     el('asst-new').disabled = !enabled;
-    input.placeholder = enabled ? '问一句…' : '请在设置中开启账本助手';
+    input.placeholder = enabled ? '问一句…' : '请先配置并授权 AI 模型';
     el('assistant').classList.toggle('setup-open', setupOpen);
   }
 

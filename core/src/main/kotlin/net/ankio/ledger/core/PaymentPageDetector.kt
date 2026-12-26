@@ -11,7 +11,13 @@ object PaymentPageDetector {
         "com.tencent.mm.plugin.remittance.ui.RemittanceResultNewUI",
     )
     private val successStatuses = setOf("支付成功", "付款成功", "交易成功", "转账成功", "对方已收钱", "对方已收款", "已被接收")
-    private val prohibited = listOf("请输入支付密码", "输入密码", "确认支付", "确认付款", "支付失败", "付款失败", "转账失败", "交易失败", "交易关闭", "已退还", "退款中", "待支付", "等待付款")
+    private val prohibited = listOf(
+        "请输入支付密码", "输入密码", "确认支付", "确认付款",
+        "验证指纹", "指纹支付", "面容支付", "刷脸支付", "安全验证", "短信验证码", "请输入验证码",
+        "支付失败", "付款失败", "转账失败", "交易失败", "充值失败", "提现失败",
+        "支付取消", "付款取消", "订单已取消", "交易已取消", "支付已取消", "付款已取消",
+        "交易关闭", "已退还", "退款中", "待支付", "等待付款", "已全额退款",
+    )
     private val transactionLabels = listOf("交易单号", "转账单号", "支付宝交易号", "交易号", "订单编号", "订单号")
     private val actualAmountLabels = listOf("实付款", "实付金额", "实际付款", "实际支付", "支付金额", "付款金额", "转账金额", "收款金额")
     private val promotionLabels = listOf("领取", "领券", "优惠券", "代金券", "抵扣券", "红包", "积分", "返现", "立减", "补贴", "优惠金额")

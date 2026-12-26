@@ -294,12 +294,16 @@ class AssistantController(private val app: LedgerApp) {
         }
         job = app.scope.launch(start = CoroutineStart.LAZY) {
             val task = try {
-                val zone = java.time.ZoneId.systemDefault()
-                val today = java.time.LocalDate.now(zone)
-                val turnQuery = AssistantQueryService(app.store, zone) { today }.apply { budgetSnapshot = app.monthlyBudget::snapshot }
-                AssistantHarness(turnQuery, scopedTransport, ::access, ::current, ::report).run(
-                    text, previous, selection, followUp, accepted, taskMemory.accepts(text), reset, choicePlan, balanceName,
-                )
+                if (access() == null) {
+                    HarnessTurn(AssistantResult("failed", error = "请先在「我的 → AI」配置模型并在助手设置中授权后再提问。"))
+                } else {
+                    val zone = java.time.ZoneId.systemDefault()
+                    val today = java.time.LocalDate.now(zone)
+                    val turnQuery = AssistantQueryService(app.store, zone) { today }.apply { budgetSnapshot = app.monthlyBudget::snapshot }
+                    AssistantHarness(turnQuery, scopedTransport, ::access, ::current, ::report).run(
+                        text, previous, selection, followUp, accepted, taskMemory.accepts(text), reset, choicePlan, balanceName,
+                    )
+                }
             } catch (_: CancellationException) {
                 synchronized(this@AssistantController) { if (requestNumber == number) cancel() }
                 return@launch

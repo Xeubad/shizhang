@@ -93,7 +93,8 @@ open class ScreenCaptureService:AccessibilityService() {
             eventTypes=AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or AccessibilityEvent.TYPE_WINDOWS_CHANGED or AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
         }
         refreshScope()
-        if(Build.VERSION.SDK_INT>=33)cacheMode=if(runCatching { setCacheEnabled(false) }.getOrDefault(false))"disabled" else "disable_failed"
+        if(Build.VERSION.SDK_INT>=33)cacheMode="clear_per_read"
+        cancelDisconnectedAlert()
         current=this
         CaptureRuntime.attach(this)
         CaptureRuntime.refreshHealth()
@@ -196,10 +197,14 @@ open class ScreenCaptureService:AccessibilityService() {
     }
     fun checkPaymentPages() { refreshScope();paymentMonitor.schedule() }
     internal fun automaticCaptureAvailable()=!busy.get() && ledger.captureQueue.hasCapacity()
+    internal fun clearAccessibilityCache():Boolean =
+        if(Build.VERSION.SDK_INT>=33)runCatching { clearCache() }.getOrDefault(false) else false
+
     fun paymentDiagnostics()=paymentMonitor.diagnostics()
         .apply {
             lastRecognitionTiming?.snapshot()?.let { put("recognitionTiming",it.toJson()) }
         }
+        .put("cacheMode",cacheMode)
         .put("feedback",banner.diagnostics())
         .put("captureBusy",busy.get()).put("queueSize",ledger.captureQueue.size())
         .put("runtimeRestore",org.json.JSONObject().put("attempts",runtimeRestoreAttempts)
@@ -369,11 +374,59 @@ open class ScreenCaptureService:AccessibilityService() {
         timing?.stop()
         return null
     }
+    private fun notifyDisconnectedIfNeeded() {
+        if(!ledger.channels.captureEnabled() || !ledger.captureHealth.permissionDefinitelyMissing())return
+        runCatching {
+            val manager=getSystemService(android.app.NotificationManager::class.java)
+            if(!manager.areNotificationsEnabled())return
+            if(manager.getNotificationChannel(DISCONNECT_ALERT_CHANNEL)==null) {
+                manager.createNotificationChannel(
+                    android.app.NotificationChannel(
+                        DISCONNECT_ALERT_CHANNEL,
+                        "页面识别断开提醒",
+                        android.app.NotificationManager.IMPORTANCE_DEFAULT,
+                    ).apply {
+                        description="当无障碍服务失效时提醒重新开启"
+                        setShowBadge(false)
+                    }
+                )
+            }
+            val intent=ledger.captureHealth.repairIntent()
+            val pending=android.app.PendingIntent.getActivity(
+                this,
+                NOTIFICATION_DISCONNECTED_ID,
+                intent,
+                android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE,
+            )
+            val notification=android.app.Notification.Builder(this,DISCONNECT_ALERT_CHANNEL)
+                .setSmallIcon(net.ankio.ledger.R.drawable.ic_shizhang_notification)
+                .setColor(getColor(net.ankio.ledger.R.color.shizhang_caramel))
+                .setContentTitle("页面识别已关闭")
+                .setContentText("无障碍权限已失效，点此重新开启以恢复自动记账")
+                .setContentIntent(pending)
+                .setAutoCancel(true)
+                .setOnlyAlertOnce(true)
+                .setCategory(android.app.Notification.CATEGORY_STATUS)
+                .setVisibility(android.app.Notification.VISIBILITY_PRIVATE)
+                .setLocalOnly(true)
+                .build()
+            manager.notify(NOTIFICATION_DISCONNECTED_ID,notification)
+        }
+    }
+
+    private fun cancelDisconnectedAlert() {
+        runCatching {
+            getSystemService(android.app.NotificationManager::class.java).cancel(NOTIFICATION_DISCONNECTED_ID)
+        }
+    }
+
     override fun onInterrupt() { cancelAcquisition() }
     private fun releaseConnection() {
         connectionRestore?.cancel();connectionRestore=null
         captureServiceStopped();knownWindows.clear()
+        val shouldWarn=ledger.channels.captureEnabled() && ledger.captureHealth.permissionDefinitelyMissing()
         ledger.captureHealth.suspendForMissingPermission()
+        if(shouldWarn)notifyDisconnectedIfNeeded()
         // 由仍持有连接的运行时停止保活，避免旧连接的 onDestroy 误停新连接。
         CaptureRuntime.detach(this)
         if(current===this)current=null
@@ -382,6 +435,8 @@ open class ScreenCaptureService:AccessibilityService() {
     override fun onUnbind(intent:Intent?):Boolean { releaseConnection();return super.onUnbind(intent) }
     override fun onDestroy() { releaseConnection();paymentMonitor.close();windowProbe.close();rootProbe.close();super.onDestroy() }
     companion object {
+        private const val DISCONNECT_ALERT_CHANNEL="capture_disconnect_alert"
+        private const val NOTIFICATION_DISCONNECTED_ID=4703
         val PACKAGES=PaymentApps.entries.map { it.packageName }.toSet()
         @Volatile var current:ScreenCaptureService?=null;private set
     }

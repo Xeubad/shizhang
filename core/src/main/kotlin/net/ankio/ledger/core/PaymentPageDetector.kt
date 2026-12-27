@@ -2,6 +2,7 @@ package net.ankio.ledger.core
 
 data class PaymentPage(val packageName: String, val windowId: Int, val activity: String, val texts: List<String>, val editable: Boolean = false)
 data class PaymentMatch(val signature: String, val transactionId: String?, val packageName: String, val windowId: Int, val activity: String, val eventIdentity: String = signature)
+data class PaymentDetectionOutcome(val match: PaymentMatch?, val reason: String)
 
 object PaymentPageDetector {
     const val WECHAT_FRAMEWORK_RESULT = "com.tencent.mm.framework.app.UIPageFragmentActivity"
@@ -41,35 +42,60 @@ object PaymentPageDetector {
     private val clockText = Regex("\\d{1,2}:\\d{2}(:\\d{2})?")
 
     fun eligibleActivity(packageName: String, activity: String): Boolean = when (packageName) {
-        PaymentApps.WECHAT -> activity in setOf(WECHAT_FRAMEWORK_RESULT,WECHAT_LITE_RESULT,WECHAT_LITE_OPAQUE_RESULT) || activity.startsWith("com.tencent.mm.plugin.") &&
-            listOf(".wallet.", ".wallet_core.", ".remittance.", ".wxpay.", ".offline.", ".collect.", ".mall.", ".honey_pay.", ".aa.", ".order.", ".webview.ui.tools.").any(activity::contains)
+        PaymentApps.WECHAT -> !CapturePrivacy.sensitive(PaymentPage(packageName, 0, activity, emptyList())) && (
+            activity in setOf(WECHAT_FRAMEWORK_RESULT,WECHAT_LITE_RESULT,WECHAT_LITE_OPAQUE_RESULT) ||
+            activity.startsWith("com.tencent.mm.plugin.lite.ui.WxaLiteApp") ||
+            activity.startsWith("com.tencent.mm.framework.app.UIPage") ||
+            activity.startsWith("com.tencent.mm.plugin.appbrand.ui.AppBrandUI") ||
+            activity.startsWith("com.tencent.mm.plugin.appbrand.ui.AppBrandPluginUI") ||
+            activity.startsWith("com.tencent.mm.plugin.flutter.ui.") ||
+            activity.startsWith("com.tencent.mm.plugin.") &&
+            listOf(".wallet.", ".wallet_core.", ".remittance.", ".wxpay.", ".offline.", ".collect.", ".mall.", ".honey_pay.", ".aa.", ".order.", ".webview.ui.tools.").any(activity::contains))
         PaymentApps.ALIPAY -> activity.startsWith("com.alipay.") || activity.startsWith("${PaymentApps.ALIPAY}.")
         // An SDK result may be in a merchant activity. Content validation below is stricter.
         PaymentApps.TAOBAO -> activity.startsWith("com.taobao.") || activity.startsWith("com.alibaba.") || activity.startsWith("com.alipay.")
         else -> false
     }
 
-    fun detect(page: PaymentPage, visitId: String? = null): PaymentMatch? {
-        if (CapturePrivacy.sensitive(page) || !eligibleActivity(page.packageName, page.activity)) return null
+    /** Fallback whitelist when PackageManager.getActivityInfo is blocked by OEM visibility rules or dual-app clones. */
+    fun isKnownPaymentActivity(packageName: String, activity: String): Boolean = when (packageName) {
+        PaymentApps.WECHAT -> eligibleActivity(packageName, activity) ||
+            activity == "com.tencent.mm.ui.LauncherUI" ||
+            activity == "com.tencent.mm.ui.chatting.ChattingUI"
+        PaymentApps.ALIPAY -> activity == "com.alipay.mobile.quinox.LauncherActivity" ||
+            activity == "com.eg.android.AlipayGphone.AlipayLogin" ||
+            activity.startsWith("com.alipay.android.msp.") ||
+            activity.startsWith("com.alipay.android.app.flybird.") ||
+            activity.startsWith("com.alipay.mobile.nebulax.")
+        else -> false
+    }
+
+    fun detect(page: PaymentPage, visitId: String? = null): PaymentMatch? = diagnose(page, visitId).match
+
+    fun diagnose(page: PaymentPage, visitId: String? = null): PaymentDetectionOutcome {
+        if (page.editable) return PaymentDetectionOutcome(null, "sensitive_editable")
+        if (CapturePrivacy.sensitive(page)) return PaymentDetectionOutcome(null, "sensitive_label")
+        if (!eligibleActivity(page.packageName, page.activity)) return PaymentDetectionOutcome(null, "ineligible_activity")
         // Automatic capture is the immediate payment result, never a historical bill opened
         // by the user. Details remain an explicit shake/import operation.
-        if(historyActivity.containsMatchIn(page.activity))return null
+        if (historyActivity.containsMatchIn(page.activity)) return PaymentDetectionOutcome(null, "history_activity")
         val texts = page.texts.map { normalize(it).replace(whitespace, "") }
             .filter(String::isNotBlank).distinct()
-        if(texts.any { it in setOf("全部账单","账单详情","交易详情","转账详情","账单服务") })return null
+        if (texts.any { it in setOf("全部账单","账单详情","交易详情","转账详情","账单服务") })
+            return PaymentDetectionOutcome(null, "bill_detail_text")
         // Never request pixels to discover whether an unreadable container is a result
         // or a password page. Success evidence is required BEFORE the screenshot API.
         val dedicated = page.packageName == PaymentApps.WECHAT && page.activity in dedicatedWechatResults
-        if (texts.isEmpty()) return null
+        if (texts.isEmpty()) return PaymentDetectionOutcome(null, "empty_texts")
         val joined = texts.joinToString("|")
-        if (prohibited.any(joined::contains)) return null
+        if (prohibited.any(joined::contains)) return PaymentDetectionOutcome(null, "prohibited_text")
         val success = texts.any { value ->
             val status = value.removePrefix("当前状态").removePrefix("交易状态").trimStart(':', '：')
             status in successStatuses ||
                 dedicated && receivedStatus.matches(status) ||
                 successWithMessage.matches(status)
         }
-        if (!success) return null
+        if (!success) return PaymentDetectionOutcome(null, "no_success_status")
         val actualAmounts = texts.flatMapIndexed { index, text ->
             actualAmountLabels.firstOrNull { text.startsWith(it) }?.let { label ->
                 val own = amounts(text.removePrefix(label).trimStart(':', '：'))
@@ -110,16 +136,21 @@ object PaymentPageDetector {
         }.distinct()
         // An explicit paid total disambiguates original price/discount on a result screen.
         val selectedAmounts = if (actualAmounts.isNotEmpty()) actualAmounts else allAmounts
-        if (selectedAmounts.size != 1 || selectedAmounts.single() <= 0) return null
+        if (selectedAmounts.isEmpty()) return PaymentDetectionOutcome(null, "no_amount")
+        if (selectedAmounts.size > 1) return PaymentDetectionOutcome(null, "multiple_amounts")
+        if (selectedAmounts.single() <= 0) return PaymentDetectionOutcome(null, "no_amount")
         val transaction = transactionId(texts)
         val hasTime = listOf("支付时间", "付款时间", "转账时间", "交易时间", "收款时间").any(joined::contains)
         val completionControl=texts.any { it in setOf("完成","返回商家","返回商户","返回应用","完成付款","继续购物") }
         val genericWeb = listOf("webview", "webactivity", "h5", "nebula", "browser").any(page.activity.lowercase()::contains)
         if (page.packageName == PaymentApps.TAOBAO) {
             // Product/order pages are insufficient. Require a paid total or transaction structure.
-            if (actualAmounts.size != 1 && !(transaction != null && hasTime)) return null
-        } else if (genericWeb && !(completionControl && actualAmounts.size==1)) return null
-        return match(page, texts, transaction, selectedAmounts.single(), visitId)
+            if (actualAmounts.size != 1 && !(transaction != null && hasTime))
+                return PaymentDetectionOutcome(null, "taobao_unstructured")
+        } else if (genericWeb && !(completionControl && actualAmounts.size==1)) {
+            return PaymentDetectionOutcome(null, "webview_incomplete")
+        }
+        return PaymentDetectionOutcome(match(page, texts, transaction, selectedAmounts.single(), visitId), "matched")
     }
 
     private fun isPromotionalText(text: String): Boolean =

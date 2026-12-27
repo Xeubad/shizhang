@@ -15,22 +15,53 @@ internal class CaptureProbe : AutoCloseable {
         Thread(runnable,"ledger-window-probe").apply { isDaemon=true }
     }
     suspend fun <T:Any> read(timeoutMillis:Long=700,query:()->T?):T?=readResult(timeoutMillis,query=query).value
-    suspend fun <T:Any> readResult(timeoutMillis:Long=700, onLateResult:(()->Unit)?=null, query:()->T?):CaptureProbeResult<T> {
+    suspend fun <T:Any> readResult(timeoutMillis:Long=700, onLateResult:(()->Unit)?=null, query:()->T?):CaptureProbeResult<T> =
+        readResultCancellable(timeoutMillis, onLateResult) { query() }
+
+    suspend fun <T:Any> readResultCancellable(
+        timeoutMillis:Long=700,
+        onLateResult:(()->Unit)?=null,
+        query:(isCancelled:()->Boolean)->T?,
+    ):CaptureProbeResult<T> {
         if(!occupied.compareAndSet(false,true))return CaptureProbeResult(null,"query_busy")
+        val cancelled=AtomicBoolean(false)
         var submitted=false
-        try { return withTimeoutOrNull(timeoutMillis) {
-            suspendCancellableCoroutine { continuation ->
-                try {
-                    submitted=true
-                    worker.execute {
-                        val result=try { val value=query();CaptureProbeResult(value,if(value==null)"query_empty" else "query_ok") }
-                            catch(_:Exception) { CaptureProbeResult<T>(null,"query_error") } finally { occupied.set(false) }
-                        if(continuation.isActive)continuation.resume(result)
-                        else if(result.value!=null)runCatching { onLateResult?.invoke() }
+        try {
+            val result=withTimeoutOrNull(timeoutMillis) {
+                suspendCancellableCoroutine { continuation ->
+                    continuation.invokeOnCancellation { cancelled.set(true) }
+                    try {
+                        submitted=true
+                        worker.execute {
+                            val outcome=try {
+                                if(cancelled.get())CaptureProbeResult<T>(null,"query_cancelled")
+                                else {
+                                    val value=query { cancelled.get() }
+                                    if(cancelled.get())CaptureProbeResult<T>(null,"query_cancelled")
+                                    else CaptureProbeResult(value,if(value==null)"query_empty" else "query_ok")
+                                }
+                            } catch(_:Exception) {
+                                CaptureProbeResult<T>(null,"query_error")
+                            } finally {
+                                occupied.set(false)
+                            }
+                            if(continuation.isActive && !cancelled.get())continuation.resume(outcome)
+                            else if(!cancelled.get() && outcome.value!=null)runCatching { onLateResult?.invoke() }
+                        }
+                    } catch(_:Exception) {
+                        submitted=false;occupied.set(false)
+                        if(continuation.isActive)continuation.resume(CaptureProbeResult<T>(null,"query_closed"))
                     }
-                } catch(_:Exception) { submitted=false;occupied.set(false);if(continuation.isActive)continuation.resume(CaptureProbeResult<T>(null,"query_closed")) }
+                }
             }
-        }?:CaptureProbeResult(null,"query_timeout") } finally { if(!submitted)occupied.set(false) }
+            if(result==null) {
+                cancelled.set(true)
+                return CaptureProbeResult(null,"query_timeout")
+            }
+            return result
+        } finally {
+            if(!submitted)occupied.set(false)
+        }
     }
     override fun close() { worker.shutdownNow() }
 }

@@ -1472,13 +1472,40 @@ class MainActivity : Activity() {
     internal fun showDiagnostics() {
         val snapshot=ledger.executionLog.snapshot()
         val active=snapshot.optBoolean("active")
+        val service=net.ankio.ledger.capture.ScreenCaptureService.current
+        val diag=service?.paymentDiagnostics()
+        val probe=diag?.optJSONObject("probe")
+        val permitted=ledger.channels.permitted(ChannelSettings.Channel.OCR)
+        val connected=service!=null
+        val running=net.ankio.ledger.capture.CaptureRuntime.running
+        val selected=ledger.channels.selectedAutoPackages().joinToString(",").ifBlank { "无" }
+        val summaryText=buildString {
+            appendLine("版本：${BuildConfig.VERSION_NAME} | 授权：$permitted | 连接：$connected | 运行：$running")
+            appendLine("已选应用：$selected | 缓存：${diag?.optString("cacheMode","未连接") ?: "未连接"}")
+            appendLine("事件：总 ${diag?.optLong("receivedEvents",0L) ?: 0L} / 支付 ${diag?.optLong("selectedEvents",0L) ?: 0L} / 窗口 ${diag?.optLong("windowEvents",0L) ?: 0L}")
+            appendLine("最近包名：${diag?.optString("lastEventPackage","").orEmpty().ifBlank { "无" }}")
+            appendLine("最近Activity：${diag?.optString("lastActivity","").orEmpty().ifBlank { "无" }}")
+            appendLine("探测阶段：${probe?.optString("stage","").orEmpty().ifBlank { "无" }} | 结果：${diag?.optString("outcome","").orEmpty().ifBlank { "无" }}")
+            appendLine("规则原因：${diag?.optString("detectorReason","").orEmpty().ifBlank { "无" }}")
+            append("节点数：${probe?.optInt("nodes",0) ?: 0} | 文本数：${probe?.optInt("textCount",0) ?: 0} | 限制：${probe?.optString("limit","无").orEmpty().ifBlank { "无" }}")
+        }
         val sheet=MintDialog(this,"调试与诊断",if(active)"限时调试正在记录 · 最多 15 分钟" else "调试记录未开启")
+        sheet.label("实时监听状态摘要")
+        sheet.content.addView(sheet.text(summaryText,12,MintDialog.INK).apply {
+            setTextIsSelectable(true)
+            setPadding(0,sheet.dp(2),0,sheet.dp(8))
+        })
+        sheet.action("复制诊断摘要",true) {
+            val clipboard=getSystemService(android.content.ClipboardManager::class.java)
+            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("拾账诊断摘要",summaryText))
+            message("已复制诊断摘要")
+        }
         sheet.content.addView(sheet.text("记录应用选择、功能开关、服务连接、支付页面候选匹配或跳过原因、截图和识别任务的执行状态。小米自启动、后台锁为手动确认项，无法由应用可靠检测。\n\n仅保存技术状态，不采集普通聊天、验证码或截图。日志只在本机保存，最多 300 条，15 分钟后停止采集，超过一天的内容在下次打开或导出时清理。",14,MintDialog.MUTED))
         sheet.label("使用步骤")
         sheet.content.addView(sheet.text("1 · 开启 15 分钟调试\n2 · 在微信 / 支付宝完成一笔交易，或复现摇一摇问题\n3 · 回到这里停止记录，导出诊断文件",14,MintDialog.INK))
         sheet.label("当前已记录 ${snapshot.getJSONArray("events").length()} 条执行事件")
-        if(active)sheet.action("停止调试记录",true) { ledger.executionLog.stop();sheet.dismiss();showDiagnostics() }
-        else sheet.action("开启 15 分钟调试",true) {
+        if(active)sheet.action("停止调试记录") { ledger.executionLog.stop();sheet.dismiss();showDiagnostics() }
+        else sheet.action("开启 15 分钟调试") {
             ledger.executionLog.start()
             ledger.executionLog.event("system","permissions","session_start",net.ankio.ledger.data.RecognitionDiagnostics.permissions(ledger))
             sheet.dismiss();message("调试已开启，请复现问题后导出诊断")

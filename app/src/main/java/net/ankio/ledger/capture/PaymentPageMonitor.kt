@@ -37,6 +37,7 @@ internal class PaymentPageMonitor(private val service:ScreenCaptureService,priva
     @Volatile private var observation=JSONObject()
     @Volatile private var probeDetails=JSONObject()
     private var lastReason=""
+    @Volatile private var lastDetectorReason=""
     private var lastTraceProbe=""
     private val recent=java.util.ArrayDeque<JSONObject>()
     private fun trace(value:JSONObject) = synchronized(recent) {
@@ -77,9 +78,19 @@ internal class PaymentPageMonitor(private val service:ScreenCaptureService,priva
         if(event.eventType==AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             val name=event.className?.toString().orEmpty()
             // Window-state events also come from custom Views. Only a declared
-            // activity can identify the page; a View class must not replace it.
-            if(name.contains('.') && !name.startsWith("android.") && !name.startsWith("com.android.") &&
-                runCatching { service.packageManager.getActivityInfo(android.content.ComponentName(pkg,name),0) }.isSuccess) {
+            // activity (or known payment activity when OEM visibility blocks getActivityInfo)
+            // can identify the page; a View class must not replace it.
+            val looksLikeActivity=name.contains('.') && !name.startsWith("android.") && !name.startsWith("com.android.")
+            val declared=looksLikeActivity && runCatching {
+                service.packageManager.getActivityInfo(
+                    android.content.ComponentName(pkg,name),
+                    android.content.pm.PackageManager.MATCH_DISABLED_COMPONENTS,
+                )
+            }.isSuccess
+            val fallbackKnown=looksLikeActivity && !declared &&
+                service.ledger.channels.autoAllowed(pkg) &&
+                PaymentPageDetector.isKnownPaymentActivity(pkg,name)
+            if(declared || fallbackKnown) {
                 lastActivity=name
                 recentActivities[pkg]=RecentActivity(name,receivedAt)
                 if(event.windowId>=0) {
@@ -179,22 +190,30 @@ internal class PaymentPageMonitor(private val service:ScreenCaptureService,priva
     suspend fun readMatch():PaymentMatch?=readLock.withLock {
         if(!ready())return@withLock null
         val result=readPage()
-        val match=result.value?.takeIf { service.ledger.channels.autoAllowed(it.packageName) }?.let(visits::detect)
+        val page=result.value
+        val allowedPage=page?.takeIf { service.ledger.channels.autoAllowed(it.packageName) }
+        val match=allowedPage?.let(visits::detect)
+        val detectorReason=when {
+            match!=null -> "matched"
+            allowedPage!=null -> PaymentPageDetector.diagnose(allowedPage).reason
+            else -> ""
+        }
+        lastDetectorReason=detectorReason
         val reason=if(match!=null)"matched" else "not_completed_single_payment:${result.outcome}"
         observation=JSONObject().put("activity",match?.activity?:lastActivity).put("package",match?.packageName.orEmpty())
-            .put("outcome",reason).put("observedAt",System.currentTimeMillis())
+            .put("outcome",reason).put("detectorReason",detectorReason).put("observedAt",System.currentTimeMillis())
         if(reason!=lastReason) { lastReason=reason;service.ledger.executionLog.event("payment_auto","page_probe",reason,diagnostics()) }
-        val traceKey="$reason:${probeDetails.optString("stage")}:${probeDetails.optInt("selectedWindow",-1)}"
+        val traceKey="$reason:$detectorReason:${probeDetails.optString("stage")}:${probeDetails.optInt("selectedWindow",-1)}"
         if(traceKey!=lastTraceProbe) {
             lastTraceProbe=traceKey
-            trace(JSONObject().put("kind","probe").put("outcome",reason).put("probe",JSONObject(probeDetails.toString())))
+            trace(JSONObject().put("kind","probe").put("outcome",reason).put("detectorReason",detectorReason).put("probe",JSONObject(probeDetails.toString())))
         }
         match
     }
     /** Query again at the acquisition boundary. Old matches never authorize a new frame;
      * dynamic promo text changes below the paid total keep the same verified eventIdentity. */
     suspend fun confirms(match:PaymentMatch):Boolean=readLock.withLock {
-        val page=readPage(match.packageName,match.windowId,timeout=600).value?:return@withLock false
+        val page=readPage(match.packageName,match.windowId,timeout=1500).value?:return@withLock false
         visits.detect(page)?.let {
             it.packageName==match.packageName && it.windowId==match.windowId &&
                 it.activity==match.activity && it.eventIdentity==match.eventIdentity
@@ -216,8 +235,10 @@ internal class PaymentPageMonitor(private val service:ScreenCaptureService,priva
         }
         return candidates.maxByOrNull { it.third }?.let { it.first to it.second }
     }
-    private suspend fun readPage(expectedPackage:String?=null,expectedWindow:Int?=null,timeout:Long=450,automatic:Boolean=true):CaptureProbeResult<PaymentPage> =
-        probe.readResult(timeout,onLateResult=::lateProbeReady) {
+    private suspend fun readPage(expectedPackage:String?=null,expectedWindow:Int?=null,timeout:Long=1200,automatic:Boolean=true):CaptureProbeResult<PaymentPage> =
+        probe.readResultCancellable(timeout,onLateResult=::lateProbeReady) { isCancelled ->
+            if(isCancelled())return@readResultCancellable null
+            if(Build.VERSION.SDK_INT>=33)service.clearAccessibilityCache()
             val now=SystemClock.elapsedRealtime()
             val detail=JSONObject().put("stage","windows").put("at",System.currentTimeMillis())
             fun missing(stage:String):PaymentPage? { probeDetails=JSONObject(detail.toString()).put("stage",stage);return null }
@@ -225,9 +246,9 @@ internal class PaymentPageMonitor(private val service:ScreenCaptureService,priva
             detail.put("windowCount",available.size)
             var inferredActivity=""
             val root=try {
-                val selected=selectCaptureWindow(available.map { CaptureWindow(it.id,it.type,it.isActive,it.isFocused,it.layer,null,it.isInPictureInPictureMode) })?:return@readResult missing("no_selected_window")
+                val selected=selectCaptureWindow(available.map { CaptureWindow(it.id,it.type,it.isActive,it.isFocused,it.layer,null,it.isInPictureInPictureMode) })?:return@readResultCancellable missing("no_selected_window")
                 detail.put("selectedWindow",selected.id).put("selectedType",selected.type)
-                if(selected.type!=android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION)return@readResult missing("not_application_window")
+                if(selected.type!=android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION)return@readResultCancellable missing("not_application_window")
                 var activity=activities[selected.id].orEmpty()
                 var pkg=packages[selected.id] ?: if(!automatic)expectedPackage.orEmpty() else ""
                 if(automatic && pkg.isEmpty()) {
@@ -247,16 +268,18 @@ internal class PaymentPageMonitor(private val service:ScreenCaptureService,priva
                     }
                 }
                 detail.put("cachedPackage",pkg).put("cachedActivity",activity.ifEmpty { inferredActivity })
-                if(expectedWindow!=null && selected.id!=expectedWindow || expectedPackage!=null && pkg!=expectedPackage)return@readResult missing("target_changed")
-                if(automatic && !service.ledger.channels.autoAllowed(pkg))return@readResult missing("application_not_selected")
-                if(!automatic && !CapturePrivacy.manualPackageAllowed(pkg))return@readResult missing("activity_not_eligible")
-                available.firstOrNull { it.id==selected.id }?.let { if(Build.VERSION.SDK_INT>=33)it.getRoot(0) else it.root }
-            } finally { available.forEach { it.recycle() } }?:return@readResult missing("root_unavailable")
+                if(expectedWindow!=null && selected.id!=expectedWindow || expectedPackage!=null && pkg!=expectedPackage)return@readResultCancellable missing("target_changed")
+                if(automatic && !service.ledger.channels.autoAllowed(pkg))return@readResultCancellable missing("application_not_selected")
+                if(!automatic && !CapturePrivacy.manualPackageAllowed(pkg))return@readResultCancellable missing("activity_not_eligible")
+                available.firstOrNull { it.id==selected.id }?.let {
+                    if(Build.VERSION.SDK_INT>=33)it.getRoot(AccessibilityNodeInfo.FLAG_PREFETCH_DESCENDANTS_BREADTH_FIRST) else it.root
+                }
+            } finally { available.forEach { it.recycle() } }?:return@readResultCancellable missing("root_unavailable")
             val pkg=root.packageName?.toString().orEmpty()
             detail.put("rootPackage",pkg).put("rootWindow",root.windowId)
             if(root.windowId!=detail.optInt("selectedWindow",-1) ||
                 !CapturePrivacy.manualPackageAllowed(pkg) || expectedPackage!=null && pkg!=expectedPackage ||
-                automatic && (!service.ledger.channels.autoAllowed(pkg) || pkg!=detail.optString("cachedPackage"))) { root.recycle();return@readResult missing("root_package_mismatch") }
+                automatic && (!service.ledger.channels.autoAllowed(pkg) || pkg!=detail.optString("cachedPackage"))) { root.recycle();return@readResultCancellable missing("root_package_mismatch") }
             val window=root.windowId
             if(automatic && inferredActivity.isNotEmpty()) {
                 packages[window]=pkg
@@ -269,13 +292,17 @@ internal class PaymentPageMonitor(private val service:ScreenCaptureService,priva
                 // PaymentVisits consumes it after the probe returns on time;
                 // a late Binder result must not mutate the payment identity.
                 root.recycle();probeDetails=JSONObject(detail.toString()).put("stage","navigation_metadata")
-                return@readResult PaymentPage(pkg,window,activity,emptyList())
+                return@readResultCancellable PaymentPage(pkg,window,activity,emptyList())
             }
             val queue=java.util.ArrayDeque<Pair<AccessibilityNodeInfo,Int>>()
             queue.add(root to 0)
             val texts=mutableListOf<String>();var editable=false;var count=0;var chars=0;var clipped=false
             try {
                 while(queue.isNotEmpty()) {
+                    if(isCancelled()) {
+                        detail.put("limit","cancelled")
+                        clipped=true;break
+                    }
                     val (node,depth)=queue.removeFirst()
                     try {
                         // Keep bounded traversal and reject any partial tree, including one
@@ -306,6 +333,7 @@ internal class PaymentPageMonitor(private val service:ScreenCaptureService,priva
         }
     fun diagnostics()=JSONObject(observation.toString()).put("enabled",service.ledger.channels.automaticEnabled())
         .put("probe",JSONObject(probeDetails.toString())).put("flags",service.serviceInfo.flags)
+        .put("detectorReason",lastDetectorReason)
         .put("serviceRunning",CaptureRuntime.running).put("receivedEvents",receivedEvents).put("selectedEvents",selectedEvents)
         .put("windowEvents",windowEvents)
         .put("lastEventPackage",lastEventPackage).put("eventPackages",org.json.JSONArray(service.serviceInfo.packageNames?.toList().orEmpty()))

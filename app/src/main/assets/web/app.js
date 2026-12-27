@@ -228,7 +228,26 @@ function drawSettings(){
   select.innerHTML='<option value="">不设置</option>'+names.map(name=>`<option value="${escapeText(name)}">${escapeText(categoryLabel(name,'expense'))}</option>`).join('');
   select.value=names.includes(app?.defaultCategory)?app.defaultCategory:'';
  }
- $('automatic-status-label').textContent=automatic.enabled?(!channels.ocr?.permitted?'等待页面识别授权':automationRunning?'已开启 · 仅识别所选应用的支付成功页':'正在启动识别服务'):'首次开启，将引导完成页面识别授权';
+ const autoStatusEl=$('automatic-status-label');
+ if(automatic.enabled){
+  if(!channels.ocr?.permitted){
+   autoStatusEl.textContent='等待页面识别授权';
+   autoStatusEl.onclick=null;
+   autoStatusEl.style.cursor='';
+  }else if(automationRunning){
+   autoStatusEl.textContent='已开启 · 实时监听所选应用支付成功页';
+   autoStatusEl.onclick=null;
+   autoStatusEl.style.cursor='';
+  }else{
+   autoStatusEl.textContent='⚠ 页面识别服务未连接，点此重新开启无障碍';
+   autoStatusEl.style.cursor='pointer';
+   autoStatusEl.onclick=()=>native?.repairCapture?.();
+  }
+ }else{
+  autoStatusEl.textContent='首次开启，将引导完成页面识别授权';
+  autoStatusEl.onclick=null;
+  autoStatusEl.style.cursor='';
+ }
  for(const toggle of document.querySelectorAll('[data-channel]')){
   const key=toggle.dataset.channel,state=channels[key]||{enabled:false,permitted:false};
   const busy=settingsPending?.key===key;

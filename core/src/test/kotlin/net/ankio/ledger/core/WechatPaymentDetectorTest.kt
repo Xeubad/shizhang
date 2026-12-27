@@ -55,5 +55,27 @@ class WechatPaymentDetectorTest {
         val another=PaymentPageDetector.detect(page("转账成功","￥0.01","完成").copy(windowId=72))!!
         assertTrue(gate.observe(another));assertTrue(gate.claim(another))
     }
+
+    @Test fun wechatOfflineAndCollectAndSplitCurrencyAmountsAreDetected() {
+        assertTrue(PaymentPageDetector.eligibleActivity(PaymentApps.WECHAT,"com.tencent.mm.plugin.offline.ui.WalletOfflineCoinPurseUI"))
+        assertTrue(PaymentPageDetector.eligibleActivity(PaymentApps.WECHAT,"com.tencent.mm.plugin.collect.ui.CollectMainUI"))
+        assertNotNull(PaymentPageDetector.detect(page("支付成功","合成超市","¥","15","完成",activity="com.tencent.mm.plugin.offline.ui.WalletOfflineCoinPurseUI")))
+        assertNotNull(PaymentPageDetector.detect(page("支付成功","合成商家","¥1,234.56","完成",activity=PaymentPageDetector.WECHAT_FRAMEWORK_RESULT)))
+    }
+
+    @Test fun wechatSuccessPageIgnoresPromoCardsAndSplitDiscountRowsWithoutDroppingPaidTotal() {
+        val withPromos=page("支付成功","微信支付有优惠","¥12.34","已优惠0.50元","满20减3元","消费金5.00元","零钱余额","¥320.00","完成",
+            activity=PaymentPageDetector.WECHAT_FRAMEWORK_RESULT)
+        assertNotNull(PaymentPageDetector.detect(withPromos))
+        val splitDiscount=page("支付成功","合成便利店","¥","18.50","优惠","¥0.50","完成",
+            activity=PaymentPageDetector.WECHAT_LITE_RESULT)
+        assertNotNull(PaymentPageDetector.detect(splitDiscount))
+        // Promo text refreshes below the paid total keep the same eventIdentity.
+        val beforePromo=PaymentPageDetector.detect(page("支付成功","合成便利店","¥18.50","领取5元优惠券","完成",
+            activity=PaymentPageDetector.WECHAT_LITE_RESULT))!!
+        val afterPromo=PaymentPageDetector.detect(page("支付成功","合成便利店","¥18.50","领取8元优惠券","完成",
+            activity=PaymentPageDetector.WECHAT_LITE_RESULT))!!
+        assertEquals(beforePromo.eventIdentity,afterPromo.eventIdentity)
+    }
 }
 

@@ -126,6 +126,8 @@
 #ledger.is-batch-mode #entries [data-record] {
   position: relative;
   padding-left: 34px !important;
+  transition: none !important;
+  will-change: background-color;
 }
 #ledger.is-batch-mode #entries [data-record]::before {
   content: '';
@@ -139,6 +141,7 @@
   border: 2px solid var(--muted, #94a3b8);
   background: var(--surface, #fff);
   box-sizing: border-box;
+  pointer-events: none;
 }
 #ledger.is-batch-mode #entries [data-record].is-batch-selected {
   background: var(--selected, #ddf3ec) !important;
@@ -154,7 +157,7 @@
   position: fixed;
   left: 50%;
   bottom: 88px;
-  transform: translateX(-50%);
+  transform: translateX(-50%) translateZ(0);
   width: min(calc(100% - 24px), 530px);
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -162,8 +165,8 @@
   padding: 8px;
   border-radius: 18px;
   background: var(--surface, #fff);
-  border: 1.5px solid var(--accent, #16866c);
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.16);
+  border: 1px solid var(--line, #e2e8f0);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.14);
   z-index: 25;
 }
 .lf-batch-dock button {

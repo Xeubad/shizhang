@@ -1,26 +1,24 @@
 /* 账本助手：单一强调色 + 1px 细线卡片。
    不用渐变、毛玻璃和大阴影；数字统一 tabular-nums，保证金额纵向对齐。 */
 .assistant-entry{display:inline-flex;align-items:center;gap:7px;margin:0 10px 16px;padding:9px 15px;
-  border-radius:10px;background:#16866c;color:#fff;font-size:14px;font-weight:600;letter-spacing:.2px}
+  border-radius:10px;background:var(--action,#16866c);color:var(--on-action,#fff);font-size:14px;font-weight:600;letter-spacing:.2px}
 /* 放进标题栏时（统计页右上角）不能再自带行间外边距，也不参与收缩，保证和标题同一行。 */
 .v21-header .assistant-entry{margin:0;flex:0 0 auto}
 
 /* 必须带 .mobile-active，否则会覆盖 app.css 的 .screen{display:none}，导致本页始终显示。 */
 /* 整页固定高度、只有对话区滚动，输入栏才能像聊天软件一样钉在屏幕底部。 */
 .screen-assistant.mobile-active{display:flex;flex-direction:column;gap:12px;height:100%;overflow:hidden;
-  background:#fff;padding:14px 16px max(10px,env(safe-area-inset-bottom))}
-/* 设置面板展开时没有对话可钉，退回整页滚动，避免配置项被裁掉。 */
-.screen-assistant.mobile-active.setup-open{height:auto;min-height:100%;overflow-y:auto}
-/* 顶部标题与会话条不参与收缩，否则会被日志区挤扁。 */
-.screen-assistant .v21-header,.screen-assistant .asst-setup{flex-shrink:0}
+  background:var(--page,#fff);color:var(--ink,#15181d);padding:14px 16px max(10px,env(safe-area-inset-bottom))}
+/* 顶部标题不参与收缩，否则会被日志区挤扁。 */
+.screen-assistant .v21-header{flex-shrink:0}
 /* 聊天页的标题是导航不是主视觉：压到一行，把空间让给对话。 */
 .screen-assistant .v21-header{padding:0 0 2px;min-height:0}
 .screen-assistant .v21-header h1{font-size:21px;font-weight:700;letter-spacing:0;margin:0 0 1px}
-.screen-assistant .v21-header .subtitle{font-size:12.5px;color:#9aa1ab;letter-spacing:0;line-height:1.5}
+.screen-assistant .v21-header .subtitle{font-size:12.5px;color:var(--muted,#9aa1ab);letter-spacing:0;line-height:1.5}
 
 /* 顶部操作：文字按钮，不抢标题。 */
 .asst-header-actions{display:flex;gap:2px;align-items:center}
-.asst-header-actions button{padding:8px 10px;border-radius:8px;color:#5b6472;font-size:14px;font-weight:500}
+.asst-header-actions button{min-width:44px;min-height:44px;padding:6px 8px;border-radius:8px;color:var(--muted);font-size:.875rem;font-weight:500;white-space:nowrap}
 .asst-header-actions button:active{background:#5b647214}
 
 /* 设置面板：复用「我的 → AI」配置，零重复填写。 */
@@ -37,31 +35,32 @@
 .asst-shared-meta span{flex:none;font-size:12px;color:var(--muted,#64748b)}
 .asst-shared-meta b{font-size:13.5px;font-weight:700;color:var(--ink,#15181d);text-align:right;overflow-wrap:anywhere}
 .asst-shared-meta small{font-size:12px;color:var(--muted,#64748b);text-align:right;overflow-wrap:anywhere}
-.asst-primary-btn,.asst-link-btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;width:100%;
+.asst-link-btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;width:100%;
   min-height:42px;padding:9px 14px;border-radius:12px;font-size:13.5px;font-weight:600}
-.asst-primary-btn{background:var(--action,#16866c);color:var(--on-action,#fff)}
 .asst-link-btn{background:var(--surface,#fff);color:var(--accent,#16866c);border:1px solid var(--line,#dbe5eb)}
+.vision-ai-capability .asst-link-btn{width:auto;flex:none}
 .asst-warn{margin:0;padding:12px 13px;border-radius:12px;background:var(--soft,#fff8ea);color:var(--muted,#6d5637);
   font-size:12.5px;line-height:1.65;border:1px solid var(--line,#f2e3c6)}
 .asst-warn strong{color:var(--ink,#3c3028)}
-.asst-field{display:flex;flex-direction:column;gap:7px;font-size:13px;color:#5b6472}
+.asst-field{display:flex;flex-direction:column;gap:7px;font-size:13px;color:var(--muted,#5b6472)}
 .asst-field input[type=text],.asst-field input:not([type]){padding:10px 12px;border-radius:9px;
-  border:1px solid #e0e3e8;background:#fff;font-size:14px;color:#15181d}
-.asst-field input:focus{outline:none;border-color:#16866c;box-shadow:0 0 0 3px #16866c1a}
+  border:1px solid var(--line,#e0e3e8);background:var(--soft,#fff);font-size:14px;color:var(--ink,#15181d)}
+.asst-field input:focus{outline:none;border-color:var(--accent,#16866c);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent,#16866c) 18%,transparent)}
 .asst-address{margin:0;overflow-wrap:anywhere}
-.asst-field input[type=checkbox]{flex:none;width:17px;height:17px;margin-right:9px;vertical-align:-3px;accent-color:#16866c}
-.asst-field:has(input[type=checkbox]){min-height:48px;flex-direction:row;align-items:center;font-size:14px;color:#15181d}
+.asst-field input[type=checkbox]{flex:none;width:17px;height:17px;margin-right:9px;vertical-align:-3px;accent-color:var(--action,#16866c)}
+.asst-field:has(input[type=checkbox]){min-height:44px;flex-direction:row;align-items:center;font-size:.875rem;color:var(--ink)}
+.asst-field:has(input:disabled){color:var(--muted)}
 .asst-actions{display:flex;flex-wrap:wrap;gap:8px;padding-top:2px}
-.asst-actions button{padding:9px 13px;border-radius:9px;border:1px solid #e0e3e8;background:#fff;
-  color:#39404c;font-size:13px;font-weight:500}
-.asst-actions button:first-child{background:#16866c;border-color:#16866c;color:#fff}
-.asst-actions button:active{background:#f2f4f6}
+.asst-actions button{padding:9px 13px;border-radius:9px;border:1px solid var(--line,#e0e3e8);background:var(--soft,#fff);
+  color:var(--ink,#39404c);font-size:13px;font-weight:500}
+.asst-actions button:first-child{background:var(--action,#16866c);border-color:var(--action,#16866c);color:var(--on-action,#fff)}
+.asst-actions button:active{background:var(--selected,#f2f4f6)}
 
 /* 对话历史：抽屉里竖向排列，和聊天产品的会话列表一致，会话多了也不挤。 */
 #asst-history{position:fixed;top:auto;left:0;right:0;bottom:0;margin:0 auto;width:100%;max-width:560px;
   max-height:70vh;border:0;border-radius:22px 22px 0 0;
   padding:18px 16px max(18px,env(safe-area-inset-bottom));
-  background:#fff;z-index:60;overflow:hidden;box-shadow:0 -18px 40px #15181d1a}
+  background:var(--surface,#fff);color:var(--ink,#15181d);z-index:60;overflow:hidden;box-shadow:0 -18px 40px #15181d1a}
 #asst-history::backdrop{background:#15181d4d}
 /* dialog 默认隐藏，只有 open 时才铺成纵向列表。 */
 #asst-history[open]{display:flex;flex-direction:column;gap:8px}
@@ -92,13 +91,30 @@
 
 /* 对话区：助手回复不套气泡，直接用文本和卡片。 */
 /* 只有这里滚动：flex:1 撑满剩余高度，min-height:0 是让它在 flex 列里真正可滚的关键。 */
-.asst-log{flex:1 1 auto;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:18px;padding:2px 0 8px}
+.asst-log{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;
+  touch-action:pan-y;display:flex;flex-direction:column;gap:18px;padding:2px 0 8px}
 /* 空态居中，建议问句做成浅底 chip，和对话里的会话条同一语言。 */
 .asst-empty{display:flex;flex-direction:column;gap:9px;margin:auto 0;align-items:center;padding:12px 0}
-.asst-empty p{margin:0 0 5px;font-size:13px;color:#9aa1ab}
-.asst-empty button{padding:9px 17px;border-radius:18px;background:#f2f4f6;color:#3f4650;
+.asst-empty p{margin:0 0 5px;font-size:13px;color:var(--muted,#9aa1ab)}
+.asst-empty button{padding:9px 17px;border-radius:18px;background:var(--soft,#f2f4f6);color:var(--ink,#3f4650);
   font-size:13.5px;text-align:center}
-.asst-empty button:active{background:#e6e9ec}
+.asst-empty button:active{background:var(--selected,#e6e9ec)}
+
+/* 未配置/未授权时的轻量引导卡，保留对话区可滚动与清晰入口。 */
+.asst-unconfigured{display:flex;flex-direction:column;align-items:center;text-align:center;gap:10px;
+  margin:auto 0;padding:24px 18px;border-radius:18px;border:1px solid var(--line,#e6e8eb);
+  background:var(--surface,#fff);color:var(--ink,#15181d)}
+.asst-unconfigured-icon{width:46px;height:46px;border-radius:14px;display:grid;place-items:center;
+  background:var(--selected,#d8f2ea);color:var(--accent,#16866c);font-size:20px}
+.asst-unconfigured h2{margin:0;font-size:16px;font-weight:700;color:var(--ink,#15181d)}
+.asst-unconfigured p{margin:0;font-size:13px;line-height:1.6;color:var(--muted,#64748b);max-width:280px}
+.asst-go-ai-btn{margin-top:4px;min-height:42px;padding:9px 20px;border-radius:12px;border:0;
+  background:var(--action,#16866c);color:var(--on-action,#fff);font-size:14px;font-weight:600}
+.asst-unconfigured-banner{display:flex;align-items:center;justify-content:space-between;gap:10px;
+  padding:10px 12px;border-radius:12px;border:1px solid var(--line,#e6e8eb);background:var(--soft,#f4f7f6);
+  font-size:12.5px;color:var(--muted,#64748b);line-height:1.5}
+.asst-unconfigured-banner button{flex:none;min-height:34px;padding:4px 12px;border-radius:9px;border:0;
+  background:var(--action,#16866c);color:var(--on-action,#fff);font-size:12.5px;font-weight:600}
 
 .asst-turn{display:flex;flex-direction:column;gap:10px}
 /* 只有新出现的一轮做一次极短入场；轮询重建的旧轮次不加，避免闪烁。 */
@@ -238,19 +254,54 @@
 .asst-report-row:active,.asst-report-open:active{background:#eceef1}
 .asst-report-row:focus-visible,.asst-report-open:focus-visible{outline:2px solid #16866c;outline-offset:2px}
 
-/* 输入区：单行输入 + 实心按钮，和入口按钮同一语言。 */
-/* 固定在 flex 列尾部，不再靠 sticky 悬空。 */
-.asst-composer{flex:0 0 auto;display:flex;gap:8px;align-items:flex-end;padding:8px 0 0}
+/* 实际运行阶段和核对项共用当前主题，不依赖颜色传达状态。 */
+.asst-progress{display:flex;flex-direction:column;gap:4px;color:var(--muted);font-size:.84rem;line-height:1.55}
+.asst-progress strong{color:var(--accent);font-size:.94rem;font-weight:600}
+.asst-question{overflow-wrap:anywhere}
+.asst-insight{gap:10px;min-width:0;border:1px solid var(--line);background:var(--surface);color:var(--ink);
+  font-size:.9rem;line-height:1.5;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.asst-insight h2,.asst-insight h3{margin:0;line-height:1.5}
+.asst-insight h2{font-size:1.02rem}
+.asst-insight h3{font-size:.86rem;font-weight:600}
+.asst-insight small{display:block;color:var(--muted);font-size:.8rem}
+.asst-insight-section{border-top:1px solid var(--line);padding-top:10px}
+.asst-insight-row{padding:8px 0 0}
+.asst-insight-row+.asst-insight-row{border-top:1px dashed var(--line);margin-top:8px}
+.asst-insight-line{display:flex;align-items:baseline;justify-content:space-between;gap:2px 12px;flex-wrap:wrap}
+.asst-insight-line strong{margin-left:auto;text-align:right;font-weight:600}
+.asst-insight .asst-trend-bar{display:block;position:relative;overflow:visible;height:5px;margin:7px 0;background:var(--soft)}
+.asst-insight .asst-trend-bar::before{content:'';position:absolute;left:50%;top:-2px;width:1px;height:9px;background:var(--muted)}
+.asst-insight .asst-trend-bar i{position:absolute;left:50%;background:var(--danger)}
+.asst-insight .asst-trend-bar.is-less i{left:auto;right:50%;background:var(--stats-income,#16866c)}
+.asst-insight-links,.asst-insight-actions,.asst-report-update{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center}
+.asst-insight button,.asst-report-update button{min-height:40px;max-width:100%;padding:5px 2px;border:0;
+  border-radius:9px;background:transparent;color:var(--accent);font:inherit;font-weight:600;font-size:.81rem;white-space:normal}
+.asst-insight-actions button,.asst-report-update button{padding:6px 10px;background:var(--soft)}
+.asst-insight button:active,.asst-report-update button:active{background:var(--selected)}
+.asst-insight button:focus-visible,.asst-report-update button:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.asst-insight button:disabled{opacity:.6}
+.asst-report-update{justify-content:space-between;color:var(--muted);font-size:.86rem}
+
+.asst-source{margin-top:2px;color:var(--muted);font-size:.77rem;line-height:1.5}
+.asst-mode-row{flex:none;display:flex;align-items:center;gap:8px;padding:3px 0 0;min-width:0}
+.asst-mode-row select{min-height:44px;max-width:100%;padding:0 8px;border:1px solid var(--line);border-radius:10px;
+  background:var(--surface);color:var(--ink);font:inherit;font-size:.85rem}
+.asst-mode-row select:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.asst-mode-row select:disabled{color:var(--muted)}
+.asst-mode-row small{min-width:0;color:var(--muted);font-size:.77rem;line-height:1.45;overflow-wrap:anywhere}
+
+/* 输入区固定在对话底部。 */
+.asst-composer{flex:0 0 auto;display:flex;gap:8px;align-items:flex-end;padding:0}
 .asst-composer textarea{flex:1 1 auto;min-width:0;resize:none;max-height:112px;padding:13px 16px;border-radius:23px;
-  border:1px solid #e6e8eb;background:#fff;font-size:15px;line-height:1.45;color:#15181d;
+  border:1px solid var(--line,#e6e8eb);background:var(--surface,#fff);font-size:15px;line-height:1.45;color:var(--ink,#15181d);
   box-shadow:0 2px 10px #15181d08}
-.asst-composer textarea:focus{outline:none;border-color:#16866c;box-shadow:0 0 0 3px #16866c1a}
-.asst-composer textarea:disabled{background:#f2f4f6;color:#9aa1ab}
-.asst-composer .primary{flex:0 0 auto;padding:13px 18px;border-radius:23px;border:1px solid transparent;background:#16866c;color:#fff;
+.asst-composer textarea:focus{outline:none;border-color:var(--accent,#16866c);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent,#16866c) 18%,transparent)}
+.asst-composer textarea:disabled{background:var(--soft,#f2f4f6);color:var(--muted,#9aa1ab)}
+.asst-composer .primary{flex:0 0 auto;padding:13px 18px;border-radius:23px;border:1px solid transparent;background:var(--action,#16866c);color:var(--on-action,#fff);
   font-size:14.5px;font-weight:600}
-.asst-composer .primary:disabled{background:#c9d2cf;color:#fff}
-.asst-composer button:not(.primary){flex:0 0 auto;padding:13px 18px;border-radius:23px;border:1px solid #e6e8eb;
-  background:#fff;color:#a34a3a;font-weight:600}
+.asst-composer .primary:disabled{background:var(--soft,#c9d2cf);color:var(--muted,#fff);opacity:.72}
+.asst-composer button:not(.primary){flex:0 0 auto;padding:13px 18px;border-radius:23px;border:1px solid var(--line,#e6e8eb);
+  background:var(--surface,#fff);color:var(--danger,#a34a3a);font-weight:600}
 
 /* 当前筛选的本地统计分析面板：清晰分层的卡片网格与结构化助手解读区。 */
 #stats-analysis{display:flex;flex-direction:column;gap:12px;margin-bottom:14px;padding:16px;border:1px solid var(--line);

@@ -9,6 +9,8 @@ import com.google.adk.kt.types.Content
 import com.google.adk.kt.types.Part
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.withTimeout
 import net.ankio.ledger.core.Money
@@ -17,7 +19,6 @@ import net.ankio.ledger.ocr.AiTokenSample
 import net.ankio.ledger.ocr.extractAiTokenUsage
 import org.json.JSONObject
 import java.util.UUID
-import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 
 /** 两期取并集，保留新增或本期已无消费的来源。金额相同时沿用查询顺序。 */
@@ -74,8 +75,8 @@ class AssistantRuntime(
             result.put("budgetCents", budgetCents)
         }
         for (kind in listOf("merchant", "category")) {
-            val now = queryService.expenseGroups(current, kind)
-            val prior = queryService.expenseGroups(previous, kind)
+            val now = queryService.analysisGroups(current, kind)
+            val prior = queryService.analysisGroups(previous, kind)
             val name = largestExpenseChange(kind, now, prior) ?: continue
             val merchant = name.takeIf { kind == "merchant" }
             fun side(filter: AssistantQueryService.Filters, row: JSONObject?) = JSONObject()
@@ -104,6 +105,42 @@ class AssistantRuntime(
             JSONObject(text)
         }
 
+    /** 问候与倾诉只进行一次普通对话。即使上游返回工具调用也没有调度入口。 */
+    internal suspend fun chat(
+        baseUrl: String, apiKey: String, model: String, question: String,
+        history: List<Pair<String, String>>, isCurrent: () -> Boolean,
+    ): AssistantResult {
+        fun checkCurrent() {
+            if (!isCurrent()) throw CancellationException("会话或授权已变更")
+        }
+        val body = AssistantOutbound.chatBody(model, replayQuestions(history, question))
+        val response = try {
+            checkCurrent()
+            withTimeout(TIMEOUT_MS) {
+                transport.complete(baseUrl.trimEnd('/') + "/chat/completions", apiKey, body)
+            }
+        } catch (error: Exception) {
+            if (error is CancellationException && error !is TimeoutCancellationException) throw error
+            currentCoroutineContext().ensureActive()
+            checkCurrent()
+            return AssistantConversation.unavailable(question, error)
+        }
+        currentCoroutineContext().ensureActive()
+        checkCurrent()
+        onUsage?.let { record ->
+            extractAiTokenUsage(response, body.toString().length, response.toString().length)?.let { record(model, it) }
+        }
+        if (!response.isNull("error")) return AssistantConversation.unavailable(question, null)
+        val message = response.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
+        val text = (message?.opt("content") as? String)?.trim().orEmpty()
+        if (message == null || text.isBlank() || text == "null" ||
+            (!message.isNull("tool_calls") && message.optJSONArray("tool_calls")?.length() != 0)) {
+            return AssistantConversation.unavailable(question, AssistantProtocolException("缺少闲聊回复"))
+        }
+        val answer = AssistantNumbers.withoutUnverifiedClaims(CARD_MARKER.replace(text, ""))
+        return AssistantResult("ok", answer.ifBlank { AssistantConversation.localReply(question) })
+    }
+
     suspend fun run(
         baseUrl: String,
         apiKey: String,
@@ -114,109 +151,119 @@ class AssistantRuntime(
         /** 用户在澄清卡上点选的候选条件。 */
         selection: JSONObject? = null,
         onCard: (JSONObject) -> Unit,
-        /** 本轮最后一次查询的继承条件，由调用方随轮次保存。 */
         onCarry: (JSONObject) -> Unit = {},
-        /** 条件有多个匹配时回传候选。 */
         onChoice: (JSONObject) -> Unit = {},
+        onProgress: (AssistantProgress) -> Unit = {},
+        isCurrent: () -> Boolean = { true },
+        allowDataTools: Boolean = true,
+        today: java.time.LocalDate = java.time.LocalDate.now(),
+        conversationHistory: List<Pair<String, String>>? = null,
+        redactor: AssistantPrivacyRedactor = AssistantPrivacyRedactor(),
     ): AssistantResult {
-        val toolsUsed = AtomicInteger(0)
-        val cards = linkedMapOf<String, JSONObject>()
-        val failures = mutableListOf<Pair<String, String>>()
-        var localAnswer = ""
-        // 内容类问题仍由本机回答；即使模型误用了统计工具，也不把统计当成商品或菜品明细。
-        val suppressCards = isContentQuestion(question)
-        val tools = AssistantTools.all(
+        val guard = AssistantRunGuard()
+        val progress = AssistantProgressTracker(onProgress)
+        val cards = mutableListOf<JSONObject>()
+        var lastFailure: AssistantResult? = null
+        var emptySummary: JSONObject? = null
+        fun checkCurrent() {
+            if (!isCurrent()) throw CancellationException("查询范围或授权已变化")
+        }
+        fun emitCards(selected: List<JSONObject>) {
+            selected.forEach(onCard)
+            selected.firstOrNull()?.optJSONObject("detail")?.optJSONObject("carry")?.let(onCarry)
+        }
+        val tools = if (!allowDataTools) emptyList() else AssistantTools.all(
             queryService, previous,
-            onCard = { card -> if (!suppressCards) cards[card.getString("kind")] = card },
+            onCard = { card -> cards += card },
             onCarry = onCarry,
             selection = selection,
             onChoice = onChoice,
-            onResult = { name, result ->
+            onResult = { _, result ->
                 val status = result.getString("status")
                 if (status != "ok") {
-                    val pair = status to result.optString("message")
-                    if (failures.lastOrNull() != pair) failures += pair
+                    emptySummary = result.optJSONObject("emptySummary")
+                    lastFailure = AssistantResult(status, explanation = result.optString("message"))
                 }
-                else if (name == "ledger_list") localAnswer = listAnswer(result.getJSONObject("card"))
             },
+            redactor = redactor,
         ).map { tool ->
             object : com.google.adk.kt.tools.FunctionTool(tool.name, tool.description) {
                 override fun declaration() = tool.declaration()
-                override suspend fun execute(ctx: com.google.adk.kt.tools.ToolContext, args: Map<String, Any?>): Any {
-                    // 工具调用次数硬上限：超出后不再查账，直接回不可用。
-                    if (toolsUsed.incrementAndGet() > MAX_TOOL_CALLS) {
-                        return mapOf("status" to "unavailable")
+                override suspend fun execute(ctx: com.google.adk.kt.tools.ToolContext, args: Map<String, Any?>): Any =
+                    guard.execute(tool.name, args) {
+                        checkCurrent()
+                        val stage = when (tool.name) {
+                            "ledger_compare", "ledger_trend" -> "comparing"
+                            "ledger_insight", "ledger_accounts" -> "checking"
+                            else -> "querying"
+                        }
+                        progress.start(stage)
+                        val payload = tool.execute(ctx, args)
+                        checkCurrent()
+                        progress.finish(stage, (payload as? Map<*, *>)?.get("status") == "ok")
+                        payload
                     }
-                    return tool.execute(ctx, args)
-                }
             }
         }
-        val agent = LlmAgent.builder()
-            .name(AGENT_NAME)
-            .model(AssistantModel(transport, baseUrl, apiKey, model, tools.map { it.declaration() }, onUsage))
-            .instruction(AssistantPrompt.INSTRUCTION)
-            .tools(tools)
-            .build()
+        val modelAdapter = AssistantModel(transport, baseUrl, apiKey, model, tools.map { it.declaration() },
+            beforeRequest = {
+                checkCurrent()
+                if (!guard.beforeModelRequest()) throw AssistantRunStopped()
+            }, onUsage = onUsage)
+        val agent = LlmAgent.builder().name(AGENT_NAME).model(modelAdapter)
+            .instruction(AssistantPrompt.agentInstruction(today, allowDataTools)).tools(tools).build()
         val runner = InMemoryRunner(agent, APP_NAME)
+        fun interrupted(message: String, code: String): AssistantResult {
+            if (lastFailure?.status == "needs_clarification") return requireNotNull(lastFailure)
+            emitCards(cards.take(MAX_CARDS))
+            val hint = if (cards.isEmpty()) "小拾这次没能查完。" else "小拾把已经核对的结果放在下面了。"
+            return AssistantResult("failed", error = "$hint$message", detail = code)
+        }
         try {
+            progress.start("composing")
             val sessionId = UUID.randomUUID().toString()
             runner.sessionService.createSession(SessionKey(APP_NAME, USER_ID, sessionId))
-            val prompt = replay(history, question)
-            // 总预算覆盖所有模型请求与工具调用；取消时由调用方取消协程。
+            val safeQuestion = redactor.redactText(question)
+            val prompt = if (conversationHistory != null) {
+                replayConversation(conversationHistory, safeQuestion)
+            } else {
+                replayQuestions(history, safeQuestion)
+            }
             val events = withTimeout(TIMEOUT_MS) {
-                runner.runAsync(
-                    APP_NAME, USER_ID, sessionId,
-                    Content(role = "user", parts = listOf(Part(text = prompt))),
-                    emptyMap(),
+                runner.runAsync(APP_NAME, USER_ID, sessionId,
+                    Content(role = "user", parts = listOf(Part(text = prompt))), emptyMap(),
                     RunConfig(streamingMode = StreamingMode.SSE, maxLlmCalls = MAX_LLM_CALLS),
                 ).toList()
             }
-            val error = events.firstNotNullOfOrNull { it.errorMessage?.takeIf(String::isNotBlank) }
-            // 澄清、查询失败和逐笔账单只认本地结果，不能由模型的成功文案覆盖。
-            val failure = failures.firstOrNull { it.first == "needs_clarification" } ?: failures.firstOrNull()
-            if (failure != null) return AssistantResult(status = failure.first, explanation = failure.second)
-            if (localAnswer.isNotBlank()) return AssistantResult(status = "ok", explanation = localAnswer)
-            if (toolsUsed.get() > MAX_TOOL_CALLS) {
-                return AssistantResult(status = "failed", error = "查询步骤太多，换个更具体的问法试试")
-            }
-            if (error != null) {
-                // 解释失败时保留已经查到的统计，用户仍可查看本地结果。
-                cards.values.toList().takeLast(MAX_CARDS).forEach(onCard)
-                val message = if (cards.isEmpty()) "解释没有返回，请重试" else "解释没有返回，可查看下方卡片或重试"
-                return AssistantResult(status = "failed", error = message, detail = "EventError")
-            }
-            if (suppressCards && toolsUsed.get() > 0) {
-                return AssistantResult(status = "ok", explanation = "请按商户或分类重新询问账单明细。")
-            }
-            // 只取最终模型回复。含工具调用的事件即使有文本，也是查询过程。
+            currentCoroutineContext().ensureActive()
+            checkCurrent()
+            if (lastFailure?.status == "needs_clarification") return requireNotNull(lastFailure)
+            guard.stopReason?.let { return interrupted(it, "RunLimit") }
+            if (events.any { !it.errorMessage.isNullOrBlank() }) return interrupted("解释没有返回，请重试", "EventError")
             val text = events.lastOrNull()?.content?.takeIf { content ->
                 content.role == "model" && content.parts.none { it.functionCall != null || it.functionResponse != null }
             }?.parts?.mapNotNull { it.text }?.joinToString("").orEmpty().trim()
-            val marker = text.lineSequence().lastOrNull()?.trim().orEmpty()
             val explanation = CARD_MARKER.replace(text, "").trim()
-            if (explanation.isBlank()) {
-                cards.values.toList().takeLast(MAX_CARDS).forEach(onCard)
-                return AssistantResult(status = "failed", error = "模型没有给出文字回答，请重试")
+            val requested = CARD_MARKER.matchEntire(text.lineSequence().lastOrNull()?.trim().orEmpty())?.groupValues?.get(1)
+                ?.split(',')?.map(String::trim)?.distinct().orEmpty()
+            if (cards.isEmpty()) {
+                if (explanation.isNotBlank()) return AssistantResult("ok", explanation)
+                lastFailure?.let {
+                    emptySummary?.let { card -> onCard(card.put("localFallback", true)) }
+                    return it
+                }
+                return interrupted("模型没有给出文字回答，请重试", "EmptyAnswer")
             }
-            val selected = CARD_MARKER.matchEntire(marker)?.groupValues?.get(1)
-                ?.split(',')?.map(String::trim).orEmpty()
-            val chosen = if ("none" !in selected) {
-                selected.distinct().mapNotNull(cards::get).take(MAX_CARDS)
-            } else {
-                emptyList()
-            }
-            // 有统计卡片时始终挂载本地核对卡片作为数字权威来源，同时保留「小拾」的自然对话回复，不再替换为冰冷兜底文案。
-            val toEmit = if (chosen.isNotEmpty()) chosen else cards.values.toList().takeLast(MAX_CARDS)
-            if (toEmit.isNotEmpty() && selected.isEmpty()) {
-                toEmit.forEach(onCard)
-            } else {
-                chosen.forEach(onCard)
-            }
-            return AssistantResult(status = "ok", explanation = explanation)
+            val insights = cards.filter { it.optString("kind") == "insight" }
+            val requestedCards = requested.flatMap { kind -> cards.filter { it.optString("kind") == kind } }
+            val chosen = (insights + requestedCards).distinct().ifEmpty { cards }.take(MAX_CARDS)
+            emitCards(chosen)
+            val finalAnswer = explanation.ifBlank { AssistantNumbers.financialReply("", chosen) }
+            return AssistantResult("ok", finalAnswer)
         } catch (error: Exception) {
-            if (error !is CancellationException || error is TimeoutCancellationException) {
-                cards.values.toList().takeLast(MAX_CARDS).forEach(onCard)
-            }
+            if (error is CancellationException && error !is TimeoutCancellationException) throw error
+            guard.stopReason?.let { return interrupted(it, "RunLimit") }
+            cards.take(MAX_CARDS).forEach(onCard)
             throw error
         } finally {
             runner.close()
@@ -224,12 +271,32 @@ class AssistantRuntime(
     }
 
     /** 明细文字由本机按账单生成；当账单数量较多时进行归纳，否则列举。 */
-    private fun listAnswer(card: JSONObject): String {
+    internal fun listAnswer(card: JSONObject, contentOnly: Boolean): String {
         val rows = card.getJSONArray("rows")
         if (rows.length() == 0) return "没有找到相关账单。"
 
-        // 归纳逻辑：当账单笔数较多时，按金额分组统计
-        if (rows.length() > 5) {
+        val size = rows.length()
+        val prefix = when {
+            !card.optBoolean("hasMore") -> "共查到 $size 笔账单"
+            card.optString("sort") == "amount" -> "仅列出金额最高的 $size 笔账单"
+            else -> "仅列出最近 $size 笔账单"
+        }
+        val items = (0 until size).map(rows::getJSONObject)
+        val review = card.getJSONObject("detail").optString("state") == "review"
+        if (!contentOnly || size == 1 || review || items.any { it.optString("direction") != "EXPENSE" }) {
+            val lines = items.joinToString("\n") { row ->
+                val merchant = row.optString("merchant").trim().takeIf(::isTrustedMerchant) ?: "未记录具体商户"
+                val type = when {
+                    review -> "待确认"
+                    row.optString("direction") == "INCOME" -> "收入"
+                    else -> "支出"
+                }
+                val amount = if (review && row.optLong("amount") == 0L) "金额待核实" else "${centsToText(row.getLong("amount"))} 元"
+                "$merchant · $type $amount"
+            }
+            return "$prefix。\n$lines" + if (contentOnly) "\n账单未记录具体商品或菜品。" else ""
+        }
+        if (size > 5) {
             val merchantMap = mutableMapOf<String, Long>()
             var totalAmount = 0L
             for (i in 0 until rows.length()) {
@@ -245,13 +312,17 @@ class AssistantRuntime(
                 .take(3)
 
             return buildString {
-                append("共查到 ${rows.length()} 笔账单，合计 ${centsToText(totalAmount)} 元。")
-                if (sortedMerchants.isEmpty()) return@buildString
+                append("$prefix，合计 ${centsToText(totalAmount)} 元。")
+                if (sortedMerchants.isEmpty()) {
+                    append("未记录具体商户或菜品。")
+                    return@buildString
+                }
                 append("\n主要花在：")
                 append(sortedMerchants.joinToString("、") { "${it.key}(${centsToText(it.value)}元)" })
                 append("。")
                 // 明细不出卡片，别让用户往下找；商户多时点明总数。
                 if (merchantMap.size > sortedMerchants.size) append("涉及 ${merchantMap.size} 个商户。")
+                append("账单未记录具体商品或菜品。")
             }
         }
 
@@ -263,6 +334,7 @@ class AssistantRuntime(
             if (isTrustedMerchant(merchant)) seen += merchant else unknown = true
         }
         return buildList {
+            add("$prefix。")
             if (seen.isNotEmpty()) add("查到的商户：${seen.joinToString("、")}。")
             if (unknown) add("部分账单未记录具体商户。")
             add("账单未记录具体商品或菜品。")
@@ -276,72 +348,21 @@ class AssistantRuntime(
      * 内容类问法：问「吃了什么、是不是吃了火锅」而不是金额、笔数、排行或对比。
      * 只要出现吃买喝类动词且没有统计口径词就判为内容类，避免把「吃饭花了多少」误判。
      */
-    private fun isContentQuestion(question: String): Boolean {
+    internal fun isContentQuestion(question: String): Boolean {
         val contentVerb = listOf("吃", "买", "喝", "逛", "玩").any { question.contains(it) }
         val asksAmount = listOf("多少", "几笔", "几项", "几次", "排行", "最多", "占比", "对比", "比上", "合计", "总额", "花多", "花了", "支出", "开销", "贵了")
             .any { question.contains(it) }
         return contentVerb && !asksAmount
     }
 
-    /**
-     * 自动压缩上下文：
-     * - 最近 RECENT_FULL_TURNS 轮保留完整问句与状态；
-     * - 更早的轮次（最多 MAX_HISTORY_TURNS 轮）折叠为紧凑摘要；
-     * - 超出 MAX_REPLAY_CHARS 字符预算时从最早条目开始裁剪。
-     */
-    private fun replay(history: List<Pair<String, String>>, question: String): String {
-        if (history.isEmpty()) return question
-        val bounded = history.takeLast(MAX_HISTORY_TURNS)
-        val splitIndex = (bounded.size - RECENT_FULL_TURNS).coerceAtLeast(0)
-        val older = bounded.subList(0, splitIndex)
-        val recent = bounded.subList(splitIndex, bounded.size)
-
-        val olderLines = older.map { (q, status) ->
-            val compactQ = q.replace(Regex("\\s+"), " ").trim().let {
-                if (it.length > 48) it.take(48) + "…" else it
-            }
-            "• $compactQ → $status"
-        }.toMutableList()
-
-        fun render(): String = buildString {
-            if (olderLines.isNotEmpty()) {
-                appendLine("更早对话摘要（已自动压缩）：")
-                for (line in olderLines) appendLine(line)
-                appendLine()
-            }
-            if (recent.isNotEmpty()) {
-                appendLine("最近对话（供理解追问）：")
-                for ((q, status) in recent) appendLine("- 用户：$q（结果：$status）")
-                appendLine()
-            }
-            append("本轮问题：$question")
-        }
-
-        var result = render()
-        while (result.length > MAX_REPLAY_CHARS && olderLines.isNotEmpty()) {
-            olderLines.removeAt(0)
-            result = render()
-        }
-        return if (result.length > MAX_REPLAY_CHARS) {
-            result.takeLast(MAX_REPLAY_CHARS)
-        } else {
-            result
-        }
-    }
-
     private companion object {
         const val APP_NAME = "huayoupu_ledger"
         const val AGENT_NAME = "ledger_assistant"
         const val USER_ID = "local"
-        // 本地结果不回传，轮次上限只用于防止模型重复查询。
         const val TIMEOUT_MS = 90_000L
         const val MAX_LLM_CALLS = 20
-        const val MAX_TOOL_CALLS = 20
         const val MAX_CARDS = 2
-        const val RECENT_FULL_TURNS = 6
-        const val MAX_REPLAY_CHARS = 6_000
+        val WRITE_REQUEST = Regex("(?:删掉|删除|修改|改成|记一笔|清空|新增(?:一笔|账单|记录))")
         val CARD_MARKER = Regex("\\[\\[cards:([^\\]\\r\\n]*)]]")
     }
 }
-
-internal const val MAX_HISTORY_TURNS = 16

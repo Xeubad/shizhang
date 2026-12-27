@@ -210,6 +210,10 @@ class LedgerStore(context: Context, private val name: String = "ledger.db", priv
     }
 
     private fun runStartupMaintenance(db: SQLiteDatabase) {
+        runCatching { db.execSQL("PRAGMA temp_store = MEMORY") }
+        runCatching {
+            db.execSQL("CREATE INDEX IF NOT EXISTS records_state_dir_time ON records(state, direction, occurred_at DESC, id DESC)")
+        }
         // 一次性回填：从已入账账单聚合商户档案。标记表保证只跑一次，中途失败下次启动重试。
         db.execSQL("CREATE TABLE IF NOT EXISTS kb_backfill (id INTEGER PRIMARY KEY CHECK(id=1), done_at INTEGER NOT NULL)")
         val backfilled=db.rawQuery("SELECT 1 FROM kb_backfill WHERE id=1",null).use { it.moveToFirst() }

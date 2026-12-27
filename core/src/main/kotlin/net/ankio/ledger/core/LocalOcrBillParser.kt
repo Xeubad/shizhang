@@ -298,7 +298,14 @@ object LocalOcrBillParser {
                 return@mapIndexedNotNull null
             }
             val cents = readMoney(line.text)?.takeIf { it > 0 } ?: return@mapIndexedNotNull null
-            val decorated = currencyDecoration.containsMatchIn(line.text)
+            val adjacentCurrency = line.bottom > line.top && lines.any { other ->
+                other !== line && other.text.trim() in setOf("¥", "￥") &&
+                    other.right <= line.left + (line.bottom - line.top) &&
+                    line.left - other.right <= (line.bottom - line.top) * 1.5 &&
+                    kotlin.math.abs((other.top + other.bottom - line.top - line.bottom) / 2.0) <=
+                        maxOf(line.bottom - line.top, other.bottom - other.top) * .85
+            }
+            val decorated = currencyDecoration.containsMatchIn(line.text) || adjacentCurrency
             val size = line.bottom - line.top
             val inHeader = height > 0 && line.top in (height * .08).toInt()..(height * .6).toInt()
             val centered = width <= 0 || (line.left + line.right) / 2.0 in width * .15..width * .85

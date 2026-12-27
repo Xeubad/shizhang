@@ -24,12 +24,14 @@ class PaymentSettingsUiTest {
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 val web=WebUiProbe(scenario);web.ready();web.run("go('settings')")
                 web.await("document.querySelectorAll('[data-payment-app]').length===2")
-                // 逐项锁定基线入口，避免遗漏入口时仅凭按钮总数通过。
-                assertEquals("bill-report-entry,vision-ai-entry,merchant-profiles-entry,category-management-entry,backup,version-update-entry,privacy-banner", web.text("""
+                // 逐项锁定基线入口：AI 中心为一级独立入口，其余分组入口按序排列。
+                assertEquals("true", web.value("document.querySelector('#vision-ai-entry')?.classList.contains('settings-direct-entry')"))
+                assertEquals("bill-report-entry,merchant-profiles-entry,category-management-entry,panel-library-entry,popup-editor-entry,privacy-lock-entry,backup,version-update-entry,privacy-banner,about-app", web.text("""
                     [...document.querySelectorAll('.account-preferences>button')]
                         .map(button => button.id || button.className).join(',')
                 """.trimIndent()))
                 assertEquals("true", web.value("!document.querySelector('#screenshot-storage, #automatic-toggle, #update-auto')"))
+                assertEquals("0", web.value("document.querySelectorAll('#settings .settings-group-head small, #settings .entry-state').length"))
                 web.await("[...document.querySelectorAll('[data-payment-app]')].every(e=>e.getAttribute('aria-checked')==='false') && document.querySelectorAll('#settings .steps .step').length===3")
                 web.await("document.querySelector('#category-management-entry').getClientRects().length>0")
                 web.run("document.querySelector('#category-management-entry').click()")
@@ -44,7 +46,6 @@ class PaymentSettingsUiTest {
                 scenario.onActivity { updateEnabled = it.forkUpdateOnline() && !it.forkUpdateIsQa() }
                 web.await("document.querySelector('#version-update-entry').getClientRects().length>0")
                 assertEquals((!updateEnabled).toString(), web.value("document.querySelector('#version-update-entry').disabled"))
-                assertTrue(web.text("document.querySelector('#version-update-state').textContent").contains(BuildConfig.VERSION_NAME))
                 web.run("document.querySelector('#version-update-entry').click()")
                 val instrumentation = InstrumentationRegistry.getInstrumentation()
                 instrumentation.waitForIdleSync()

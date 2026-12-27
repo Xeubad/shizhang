@@ -126,20 +126,8 @@ const LedgerFeatures = (() => {
       const lock = state.privacyLock || {};
       lockState.textContent = lock.enabled ? '已开启' : (lock.hideInRecents ? '仅后台遮罩' : '未开启');
     }
-    const backupBtn = el('backup');
-    if (backupBtn && cb) {
-      let badge = backupBtn.querySelector('.lf-stale-hint');
-      if (cb.staleBackup && cb.remindDays > 0) {
-        if (!badge) {
-          badge = document.createElement('span');
-          badge.className = 'entry-state lf-stale-hint';
-          backupBtn.querySelector('.chevron')?.before(badge);
-        }
-        badge.textContent = cb.daysSinceBackup >= 0 ? `${cb.daysSinceBackup} 天未备份` : '尚未云备份';
-      } else if (badge) {
-        badge.remove();
-      }
-    }
+    const staleBadge = el('backup')?.querySelector('.lf-stale-hint');
+    if (staleBadge) staleBadge.remove();
   }
 
   /* ==================== 1.1 分类预算与预警 ==================== */
@@ -305,10 +293,28 @@ const LedgerFeatures = (() => {
 
   function toggleRecordSelection(id) {
     if (!state.batchMode) return false;
-    if (state.selectedIds.has(id)) state.selectedIds.delete(id);
+    const selected = state.selectedIds.has(id);
+    if (selected) state.selectedIds.delete(id);
     else state.selectedIds.add(id);
-    syncBatchUI();
+    const node = document.querySelector(`#entries [data-record="${id}"]`);
+    if (node) node.classList.toggle('is-batch-selected', !selected);
+    updateBatchSummary();
     return true;
+  }
+
+  function updateBatchSummary() {
+    const dock = el('ledger-batch-dock');
+    const count = state.selectedIds.size;
+    let sum = 0;
+    if (count && typeof records !== 'undefined') {
+      for (let i = 0; i < records.length; i += 1) {
+        const r = records[i];
+        if (state.selectedIds.has(r.id)) sum += Number(r.amountCents || 0);
+      }
+    }
+    const label = el('lf-batch-count');
+    if (label) label.textContent = count ? `已选 ${count} 笔 · ¥${fmt(sum)}` : '点击下方账单进行多选';
+    if (dock) dock.querySelectorAll('button').forEach((btn) => (btn.disabled = count === 0));
   }
 
   function syncBatchUI() {
@@ -319,18 +325,15 @@ const LedgerFeatures = (() => {
     if (!bar || !dock) return;
     bar.hidden = !state.batchMode;
     dock.hidden = !state.batchMode;
+    if (!state.batchMode) {
+      document.querySelectorAll('#entries .is-batch-selected').forEach((node) => node.classList.remove('is-batch-selected'));
+      return;
+    }
     document.querySelectorAll('#entries [data-record]').forEach((node) => {
       const id = Number(node.dataset.record);
-      node.classList.toggle('is-batch-selected', state.batchMode && state.selectedIds.has(id));
+      node.classList.toggle('is-batch-selected', state.selectedIds.has(id));
     });
-    if (!state.batchMode) return;
-    const count = state.selectedIds.size;
-    const sum = (typeof records !== 'undefined' ? records : [])
-      .filter((r) => state.selectedIds.has(r.id))
-      .reduce((acc, r) => acc + Number(r.amountCents || 0), 0);
-    const label = el('lf-batch-count');
-    if (label) label.textContent = count ? `已选 ${count} 笔 · ¥${fmt(sum)}` : '点击下方账单进行多选';
-    dock.querySelectorAll('button').forEach((btn) => (btn.disabled = count === 0));
+    updateBatchSummary();
   }
 
   function selectAllVisible() {
@@ -583,7 +586,7 @@ const LedgerFeatures = (() => {
     bar.innerHTML = `
       <button type="button" class="lf-tpl-chip is-ai" id="lf-manual-ai-btn"><i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>一句话快记</button>
       ${list.map((t) => `<button type="button" class="lf-tpl-chip" data-tpl-id="${esc(t.id)}">
-        <span>${esc(t.name)}</span>
+        <span>${esc(t.name || t.label || '')}</span>
         ${t.amountCents > 0 ? `<small>¥${fmt(t.amountCents)}</small>` : ''}
       </button>`).join('')}
       <button type="button" class="lf-tpl-chip is-manage" id="lf-manual-tpl-manage"><i class="fa-solid fa-sliders" aria-hidden="true"></i>管理模板</button>`;
@@ -607,8 +610,11 @@ const LedgerFeatures = (() => {
     if (data.amountCents > 0 && el('manual-amount')) {
       el('manual-amount').value = (Number(data.amountCents) / 100).toFixed(2).replace(/\.00$/, '');
     }
+    if (el('manual-merchant')) {
+      el('manual-merchant').value = data.merchant || '';
+    }
     if (el('manual-note')) {
-      const noteText = data.note || data.merchant || data.name || '';
+      const noteText = el('manual-merchant') ? (data.note || '') : (data.note || data.merchant || data.name || '');
       el('manual-note').value = noteText;
       if (el('manual-note-count')) el('manual-note-count').textContent = `${noteText.length}/500`;
     }

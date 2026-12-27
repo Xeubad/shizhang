@@ -18,8 +18,11 @@ const RecordExperience=(()=>{
   if(!$('manual-account'))return;
   const a=accounts.find(a=>a.uid===manual.accountUid);
   $('manual-account').innerHTML=(a?AccountExperience.symbol(a):icon('wallet'))+`<span>${manualType==='income'?'存入账户':'支出账户'}：${escapeText(accountLabel(manual.accountUid))}</span>`+icon('chevron-down');
-  $('manual-date-label').textContent=localTime(manual.occurredAt).slice(0,10)===localTime(Date.now()).slice(0,10)?'今天':localTime(manual.occurredAt).slice(5,10).replace('-','月')+'日';
-  $('manual-time').value=localTime(manual.occurredAt);
+  const todayKey=localTime(Date.now()).slice(0,10);
+  const yesterdayKey=localTime(Date.now()-86400000).slice(0,10);
+  const curKey=localTime(manual.occurredAt).slice(0,10);
+  $('manual-date-label').textContent=curKey===todayKey?'今天':curKey===yesterdayKey?'昨天':curKey.slice(5,10).replace('-','月')+'日';
+  if($('manual-time'))$('manual-time').value=localTime(manual.occurredAt);
   $('manual').classList.toggle('income-entry',manualType==='income');
   document.querySelector('#manual .entry-import').hidden=manualType==='income';
   document.querySelector('#manual .entry-save').textContent='保存入账';
@@ -35,9 +38,40 @@ const RecordExperience=(()=>{
     $('manual-amount').focus({preventScroll:true});
    }
   }).observe(pad,{attributes:true,attributeFilter:['hidden']});
-  const fields=document.createElement('div');fields.className='manual-account-time';fields.innerHTML=`<button id="manual-account" type="button"></button><label class="manual-date" for="manual-time">${icon('calendar-days')}<span id="manual-date-label">今天</span>${icon('chevron-down')}<input id="manual-time" type="datetime-local" aria-label="收入或支出交易时间"/></label>`;
+  const fields=document.createElement('div');fields.className='manual-account-time';fields.innerHTML=`<button id="manual-account" type="button"></button><button class="manual-date" id="manual-date-btn" type="button" aria-label="选择交易日期">${icon('calendar-days')}<span id="manual-date-label">今天</span>${icon('chevron-down')}</button><input id="manual-time" type="datetime-local" aria-label="收入或支出交易时间" hidden/>`;
   document.querySelector('#manual .entry-import').before(fields);
   $('manual-account').onclick=()=>AccountExperience.choose(manualType==='income'?'选择存入账户':'选择支出账户',manual.accountUid,uid=>setManualAccount(uid));
+  const openManualDatePicker=()=>{
+   interruptManualImport();setManualKeyboard(false);
+   const currentVal=localTime(manual.occurredAt);
+   const presetRow=[['今天',0],['昨天',1],['前天',2]].map(([label,daysAgo])=>`<button type="button" class="manual-date-chip" data-days-ago="${daysAgo}">${label}</button>`).join('');
+   showSheet('选择交易时间',`<div class="manual-date-sheet">
+    <div class="manual-date-chips">${presetRow}</div>
+    <label class="manual-date-field">具体时间
+     <input id="manual-date-picker-input" type="datetime-local" value="${escapeText(currentVal)}"/>
+    </label>
+    <div class="sheet-actions">
+     <button type="button" onclick="closeSheet()">取消</button>
+     <button type="button" class="primary" id="manual-date-confirm">确定</button>
+    </div>
+   </div>`,{panel:true});
+   const input=$('manual-date-picker-input');
+   document.querySelectorAll('[data-days-ago]').forEach(btn=>btn.onclick=()=>{
+    const d=new Date(manual.occurredAt||Date.now());
+    const target=new Date();
+    target.setDate(target.getDate()-Number(btn.dataset.daysAgo));
+    target.setHours(d.getHours(),d.getMinutes(),0,0);
+    manual.occurredAt=target.getTime();
+    manualFields();remember();closeSheet();
+   });
+   $('manual-date-confirm').onclick=()=>{
+    const time=new Date(input.value).getTime();
+    if(Number.isFinite(time)){manual.occurredAt=time;manualFields();remember();}
+    closeSheet();
+   };
+   input?.addEventListener('click',()=>{try{input.showPicker?.();}catch(_){}});
+  };
+  $('manual-date-btn').onclick=openManualDatePicker;
   $('manual-time').onchange=()=>{const time=new Date($('manual-time').value).getTime();if(Number.isFinite(time)){manual.occurredAt=time;manualFields();remember()}};
   document.querySelectorAll('#manual-type button').forEach(b=>b.addEventListener('click',()=>manualFields()));
   manualFields(true);

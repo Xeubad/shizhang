@@ -28,6 +28,9 @@ class LocalOcr(context: Context) : Closeable {
     @Synchronized internal fun recognize(bitmap: Bitmap, timing: RecognitionTiming?): LocalOcrResult {
         check(Looper.myLooper() != Looper.getMainLooper()) { "本地识别必须在后台线程运行" }
         check(!closed) { "本地识别已关闭" }
+        if (bitmap.isRecycled || bitmap.width < 1 || bitmap.height < 1) {
+            throw RecognitionException("截图已失效，请重新截图")
+        }
         val started = SystemClock.elapsedRealtime()
         val active = engine ?: run {
             timing?.enter(Stage.INITIALIZATION)
@@ -39,21 +42,28 @@ class LocalOcr(context: Context) : Closeable {
         timing?.enter(Stage.INFERENCE)
         val result = active.run(bitmap)
         timing?.enter(Stage.RELEASE_AND_CONVERT)
-        return LocalOcrResult(bitmap.width, bitmap.height, SystemClock.elapsedRealtime() - started,
-            result.results.map { reading ->
-                val points = reading.box.points
-                OcrLine(reading.text, Rect(
-                    points.minOf { it.x }.roundToInt().coerceIn(0, bitmap.width),
-                    points.minOf { it.y }.roundToInt().coerceIn(0, bitmap.height),
-                    points.maxOf { it.x }.roundToInt().coerceIn(0, bitmap.width),
-                    points.maxOf { it.y }.roundToInt().coerceIn(0, bitmap.height)))
-            })
+        val lines = result.results.mapNotNull { reading ->
+            val text = reading.text ?: return@mapNotNull null
+            val points = reading.box?.points
+            if (points.isNullOrEmpty()) return@mapNotNull null
+            OcrLine(text, Rect(
+                points.minOf { it.x }.roundToInt().coerceIn(0, bitmap.width),
+                points.minOf { it.y }.roundToInt().coerceIn(0, bitmap.height),
+                points.maxOf { it.x }.roundToInt().coerceIn(0, bitmap.width),
+                points.maxOf { it.y }.roundToInt().coerceIn(0, bitmap.height)))
+        }
+        return LocalOcrResult(bitmap.width, bitmap.height, SystemClock.elapsedRealtime() - started, lines)
     }
 
     @Synchronized override fun close() {
         if (!closed) {
             closed = true
-            try { engine?.release() } finally { engine = null }
+            try {
+                runCatching { engine?.release() }
+                    .onFailure { android.util.Log.w("LocalOcr", "Release failed: ${it.javaClass.simpleName}") }
+            } finally {
+                engine = null
+            }
         }
     }
 }

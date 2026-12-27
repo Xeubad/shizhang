@@ -171,7 +171,7 @@ class OcrClient internal constructor(
             maxOf(1, bitmap.width * targetMax / longest), maxOf(1, bitmap.height * targetMax / longest), true) else bitmap
         return try {
             val bytes = java.io.ByteArrayOutputStream().use { stream ->
-                if (!scaled.compress(Bitmap.CompressFormat.JPEG, 80, stream)) throw RecognitionException("截图处理失败，请重试")
+                if (!scaled.compress(Bitmap.CompressFormat.JPEG, 85, stream)) throw RecognitionException("截图处理失败，请重试")
                 stream.toByteArray()
             }
             if (bytes.size > 5 * 1024 * 1024) throw RecognitionException("图片过大，请裁剪后重试")

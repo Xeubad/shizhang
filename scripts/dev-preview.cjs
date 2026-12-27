@@ -35,10 +35,11 @@ function seedRecords(rows) {
   const first = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
   const names = ['肯德基', '全家便利店', '滴滴出行', '瑞幸咖啡', '地铁', '美团外卖', '星巴克', '盒马鲜生', '中国移动', '药店'];
   const cats = ['餐饮', '日用', '交通', '餐饮', '交通', '餐饮', '餐饮', '日用', '通讯', '医疗'];
+  const notes = ['', '工作日午餐', '早高峰打车', '拿铁去冰', '', '加班晚餐', '和同事拼单', '', '本月话费', '感冒药'];
   return Array.from({ length: rows }, (_, i) => ({
     id: 900000 - i, uid: 'dev-' + i,
     merchant: names[i % names.length] + ` #${i + 1}`,
-    category: cats[i % cats.length], note: '',
+    category: cats[i % cats.length], note: notes[i % notes.length],
     amountCents: 500 + ((i * 137) % 20000),
     direction: i % 23 === 0 ? 'INCOME' : 'EXPENSE',
     occurredAt: first + (i % 28) * DAY + 8 * 3600000 + (i % 900) * 1000,
@@ -80,6 +81,11 @@ function mockSource(rows) {
       { id: 2, name: '支付宝', icon: 'alipay', balanceCents: 654321, defaultAccount: false }
     ], bankOptions: [], customCategories: { expense: [], income: [] }, recognitionTasks: [],
     monthlyBudgetCents: 300000, pendingDeletion: null,
+    quickTemplates: [
+      { id: 'tpl-1', name: '早餐', amountCents: 1200, direction: 'EXPENSE', category: '餐饮', merchant: '包子铺', note: '' },
+      { id: 'tpl-2', name: '咖啡', amountCents: 1800, direction: 'EXPENSE', category: '餐饮', merchant: '瑞幸咖啡', note: '生椰拿铁' },
+      { id: 'tpl-3', name: '地铁', amountCents: 400, direction: 'EXPENSE', category: '交通', merchant: '地铁', note: '通勤' }
+    ],
     captureHealth: { enabled: true, ready: true, message: '本地预览' },
     screenshotStorage: { bytes: 0, files: 0, policyDays: 30 }, automationRunning: false, version: 'dev-preview',
     channels: { ocr: { enabled: false, permitted: true } }

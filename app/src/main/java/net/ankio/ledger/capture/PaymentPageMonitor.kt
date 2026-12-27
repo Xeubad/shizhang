@@ -20,9 +20,12 @@ internal class PaymentPageMonitor(private val service:ScreenCaptureService,priva
     private val readLock=Mutex()
     private val activities=java.util.concurrent.ConcurrentHashMap<Int,String>()
     private val packages=java.util.concurrent.ConcurrentHashMap<Int,String>()
+    private data class RecentActivity(val name:String,val at:Long)
+    private val recentActivities=java.util.concurrent.ConcurrentHashMap<String,RecentActivity>()
     private val claims=PaymentGate()
     private val visits=PaymentVisits(service)
     private val rejectedEvents=java.util.concurrent.ConcurrentHashMap<String,Long>()
+    private val retryCounts=java.util.concurrent.ConcurrentHashMap<String,Int>()
     private var check:Job?=null
     private val checks=Channel<RecognitionTiming.Trigger?>(Channel.CONFLATED)
     @Volatile private var checking=false
@@ -78,12 +81,26 @@ internal class PaymentPageMonitor(private val service:ScreenCaptureService,priva
             if(name.contains('.') && !name.startsWith("android.") && !name.startsWith("com.android.") &&
                 runCatching { service.packageManager.getActivityInfo(android.content.ComponentName(pkg,name),0) }.isSuccess) {
                 lastActivity=name
-                if(activities.size>64) { activities.clear();packages.clear() }
-                activities[event.windowId]=name
-                packages[event.windowId]=pkg
+                recentActivities[pkg]=RecentActivity(name,receivedAt)
+                if(event.windowId>=0) {
+                    if(activities.size>64) { activities.clear();packages.clear() }
+                    activities[event.windowId]=name
+                    packages[event.windowId]=pkg
+                }
             }
         }
         if(!service.ledger.channels.autoAllowed(pkg))return
+        if(event.windowId>=0) {
+            if(packages.size>64)packages.clear()
+            packages[event.windowId]=pkg
+            if(activities[event.windowId].isNullOrEmpty()) {
+                val recent=recentActivities[pkg]
+                if(recent!=null && receivedAt-recent.at<=RECENT_ACTIVITY_WINDOW_MS &&
+                    !PaymentVisits.isNavigation(pkg,recent.name) && PaymentPageDetector.eligibleActivity(pkg,recent.name)) {
+                    activities[event.windowId]=recent.name
+                }
+            }
+        }
         if(event.eventType==AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
             val activity=activities[event.windowId].orEmpty()
             // Chat/home content changes cannot become a payment result without
@@ -111,9 +128,11 @@ internal class PaymentPageMonitor(private val service:ScreenCaptureService,priva
         check!!.start()
     }
     private suspend fun inspectCurrentPage(trigger:RecognitionTiming.Trigger?) {
-        // Each event-driven pass is bounded. A quiet page does not cause polling.
+        // Each event-driven pass is bounded (~2.5s total). A quiet page does not cause polling,
+        // while still covering WeChat payment-transition animations without dropping out early.
         val firstCheckAt=SystemClock.elapsedRealtime()
-        repeat(8) { attempt ->
+        val delays=longArrayOf(100,120,140,160,200,220,250,280,300,350,400,0)
+        for(attempt in delays.indices) {
             if(!ready())return
             val match=readMatch()
             if(match!=null && service.automaticCaptureAvailable()) {
@@ -128,7 +147,8 @@ internal class PaymentPageMonitor(private val service:ScreenCaptureService,priva
                     capture(match,timing);return
                 }
             }
-            delay(120)
+            val waitMs=delays[attempt]
+            if(waitMs>0)delay(waitMs)
         }
     }
     @Synchronized private fun lateProbeReady() {
@@ -139,11 +159,22 @@ internal class PaymentPageMonitor(private val service:ScreenCaptureService,priva
         trace(JSONObject().put("kind","late_probe_ready"))
         schedule()
     }
-    /** A rejected preflight is not a completed visit. Retry on a later UI event,
-     * without turning a quiet nonpayment screen into an endless screenshot polling loop. */
-    fun rejectFrame(match:PaymentMatch) {
+    /** A rejected preflight is not a completed visit. Permanent (privacy) rejections wait for
+     * a later UI event; transient acquisition hiccups allow bounded retries on the settled page. */
+    fun rejectFrame(match:PaymentMatch,permanent:Boolean=true) {
         val key="${match.windowId}|${match.activity}"
-        rejectedEvents[key]=lastEventAt;claims.release(match)
+        claims.release(match)
+        if(permanent) {
+            rejectedEvents[key]=lastEventAt
+            retryCounts.remove(key)
+        } else {
+            val count=(retryCounts[key] ?: 0) + 1
+            retryCounts[key]=count
+            if(count>=MAX_TRANSIENT_RETRIES) {
+                rejectedEvents[key]=lastEventAt
+                retryCounts.remove(key)
+            }
+        }
     }
     suspend fun readMatch():PaymentMatch?=readLock.withLock {
         if(!ready())return@withLock null
@@ -160,10 +191,14 @@ internal class PaymentPageMonitor(private val service:ScreenCaptureService,priva
         }
         match
     }
-    /** Query again at the acquisition boundary. Old matches never authorize a new frame. */
+    /** Query again at the acquisition boundary. Old matches never authorize a new frame;
+     * dynamic promo text changes below the paid total keep the same verified eventIdentity. */
     suspend fun confirms(match:PaymentMatch):Boolean=readLock.withLock {
-        val page=readPage(match.packageName,match.windowId).value?:return@withLock false
-        visits.detect(page)?.let { it.activity==match.activity && it.signature==match.signature && it.eventIdentity==match.eventIdentity }==true
+        val page=readPage(match.packageName,match.windowId,timeout=600).value?:return@withLock false
+        visits.detect(page)?.let {
+            it.packageName==match.packageName && it.windowId==match.windowId &&
+                it.activity==match.activity && it.eventIdentity==match.eventIdentity
+        }==true
     }
     suspend fun manualCheck(pkg:String,window:Int):CaptureProbeResult<PaymentPage> = readLock.withLock {
         val result=readManualCapturePage { readPage(pkg,window,700,automatic=false) }
@@ -172,19 +207,46 @@ internal class PaymentPageMonitor(private val service:ScreenCaptureService,priva
             JSONObject().put("package",pkg).put("window",window).put("probeOutcome",result.outcome).put("probe",JSONObject(probeDetails.toString())))
         result
     }
-    private suspend fun readPage(expectedPackage:String?=null,expectedWindow:Int?=null,timeout:Long=180,automatic:Boolean=true):CaptureProbeResult<PaymentPage> =
+    private fun freshRecentEligible(now:Long):Pair<String,String>? {
+        val candidates=recentActivities.entries.mapNotNull { (pkg,recent) ->
+            if(service.ledger.channels.autoAllowed(pkg) && now-recent.at<=RECENT_ACTIVITY_WINDOW_MS &&
+                !PaymentVisits.isNavigation(pkg,recent.name) && PaymentPageDetector.eligibleActivity(pkg,recent.name)) {
+                Triple(pkg,recent.name,recent.at)
+            } else null
+        }
+        return candidates.maxByOrNull { it.third }?.let { it.first to it.second }
+    }
+    private suspend fun readPage(expectedPackage:String?=null,expectedWindow:Int?=null,timeout:Long=450,automatic:Boolean=true):CaptureProbeResult<PaymentPage> =
         probe.readResult(timeout,onLateResult=::lateProbeReady) {
+            val now=SystemClock.elapsedRealtime()
             val detail=JSONObject().put("stage","windows").put("at",System.currentTimeMillis())
             fun missing(stage:String):PaymentPage? { probeDetails=JSONObject(detail.toString()).put("stage",stage);return null }
             val available=service.windows
             detail.put("windowCount",available.size)
+            var inferredActivity=""
             val root=try {
                 val selected=selectCaptureWindow(available.map { CaptureWindow(it.id,it.type,it.isActive,it.isFocused,it.layer,null,it.isInPictureInPictureMode) })?:return@readResult missing("no_selected_window")
                 detail.put("selectedWindow",selected.id).put("selectedType",selected.type)
                 if(selected.type!=android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION)return@readResult missing("not_application_window")
-                val activity=activities[selected.id].orEmpty()
-                val pkg=packages[selected.id] ?: if(!automatic)expectedPackage.orEmpty() else ""
-                detail.put("cachedPackage",pkg).put("cachedActivity",activity)
+                var activity=activities[selected.id].orEmpty()
+                var pkg=packages[selected.id] ?: if(!automatic)expectedPackage.orEmpty() else ""
+                if(automatic && pkg.isEmpty()) {
+                    // When TYPE_WINDOW_STATE_CHANGED announced an eligible activity with
+                    // windowId=-1 (or before window promotion), bind it only if an auto-allowed
+                    // package was recently active; unselected apps still never get traversed.
+                    val fallback=freshRecentEligible(now)
+                    if(fallback!=null) {
+                        pkg=fallback.first
+                        inferredActivity=fallback.second
+                    }
+                } else if(automatic && activity.isEmpty() && service.ledger.channels.autoAllowed(pkg)) {
+                    val recent=recentActivities[pkg]
+                    if(recent!=null && now-recent.at<=RECENT_ACTIVITY_WINDOW_MS) {
+                        activity=recent.name
+                        inferredActivity=recent.name
+                    }
+                }
+                detail.put("cachedPackage",pkg).put("cachedActivity",activity.ifEmpty { inferredActivity })
                 if(expectedWindow!=null && selected.id!=expectedWindow || expectedPackage!=null && pkg!=expectedPackage)return@readResult missing("target_changed")
                 if(automatic && !service.ledger.channels.autoAllowed(pkg))return@readResult missing("application_not_selected")
                 if(!automatic && !CapturePrivacy.manualPackageAllowed(pkg))return@readResult missing("activity_not_eligible")
@@ -196,7 +258,11 @@ internal class PaymentPageMonitor(private val service:ScreenCaptureService,priva
                 !CapturePrivacy.manualPackageAllowed(pkg) || expectedPackage!=null && pkg!=expectedPackage ||
                 automatic && (!service.ledger.channels.autoAllowed(pkg) || pkg!=detail.optString("cachedPackage"))) { root.recycle();return@readResult missing("root_package_mismatch") }
             val window=root.windowId
-            val activity=activities[window].orEmpty()
+            if(automatic && inferredActivity.isNotEmpty()) {
+                packages[window]=pkg
+                if(activities[window].isNullOrEmpty())activities[window]=inferredActivity
+            }
+            val activity=activities[window].orEmpty().ifEmpty { inferredActivity }
             if(automatic && (PaymentVisits.isNavigation(pkg,activity) || !PaymentPageDetector.eligibleActivity(pkg,activity))) {
                 // Navigation is evidence only for the selected, owner-verified
                 // window. Return metadata without reading ordinary app content.
@@ -212,11 +278,12 @@ internal class PaymentPageMonitor(private val service:ScreenCaptureService,priva
                 while(queue.isNotEmpty()) {
                     val (node,depth)=queue.removeFirst()
                     try {
-                        // The measured Alipay result has 100 nodes but reaches depth 28.
                         // Keep bounded traversal and reject any partial tree, including one
                         // whose unvisited children might contain an authentication field.
-                        if(++count>400 || depth>64) {
-                            detail.put("limit",if(count>400)"nodes" else "depth").put("depth",depth)
+                        // FLAG_INCLUDE_NOT_IMPORTANT_VIEWS expands WeChat LiteApp/Framework trees
+                        // well past 400 containers; 1200 nodes keeps safety while preventing false clips.
+                        if(++count>1200 || depth>64) {
+                            detail.put("limit",if(count>1200)"nodes" else "depth").put("depth",depth)
                             clipped=true;break
                         }
                         if(node.isVisibleToUser) {
@@ -227,9 +294,9 @@ internal class PaymentPageMonitor(private val service:ScreenCaptureService,priva
                                 if(it.isNotBlank() && it.length<=2048)texts.add(it)
                             }
                         }
-                        if(chars>16000) { detail.put("limit","text");clipped=true;break }
-                        for(i in 0 until node.childCount.coerceAtMost(80))node.getChild(i)?.let { queue.add(it to depth+1) }
-                        if(node.childCount>80) { detail.put("limit","children");clipped=true }
+                        if(chars>32000) { detail.put("limit","text");clipped=true;break }
+                        for(i in 0 until node.childCount.coerceAtMost(160))node.getChild(i)?.let { queue.add(it to depth+1) }
+                        if(node.childCount>160) { detail.put("limit","children");clipped=true }
                     } finally { node.recycle() }
                 }
             } finally { queue.forEach { it.first.recycle() } }
@@ -247,6 +314,11 @@ internal class PaymentPageMonitor(private val service:ScreenCaptureService,priva
         .put("lastActivity",lastActivity)
         .put("checking",checking).put("checkRequests",checkRequests).put("checkPasses",checkPasses)
         .put("lastEventAgoMs",if(lastEventAt==0L)-1 else SystemClock.elapsedRealtime()-lastEventAt)
-    @Synchronized fun stop() { check?.cancel();check=null;while(checks.tryReceive().isSuccess)Unit;claims.reset();rejectedEvents.clear() }
-    override fun close() { stop();checks.close();probe.close();activities.clear();packages.clear() }
+    @Synchronized fun stop() { check?.cancel();check=null;while(checks.tryReceive().isSuccess)Unit;claims.reset();rejectedEvents.clear();retryCounts.clear() }
+    override fun close() { stop();checks.close();probe.close();activities.clear();packages.clear();recentActivities.clear() }
+
+    companion object {
+        private const val RECENT_ACTIVITY_WINDOW_MS=8_000L
+        private const val MAX_TRANSIENT_RETRIES=2
+    }
 }

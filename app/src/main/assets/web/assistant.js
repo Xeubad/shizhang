@@ -1,12 +1,17 @@
-/* 账本助手页面：结果卡与逐笔明细只在本地渲染，原生层只把受控状态发给模型。 */
+/* 账本助手页面：明细与分析卡留在本机，模型只接收原生层核准的问题、状态和统计摘要。 */
 const AssistantScreen = (() => {
   const bridge = window.LedgerNative;
   let snapshot = null;
+  let composerPolicyRevision = null;
   let session = null;
   let currentId = null;
   let poller = null;
   let pollDeadline = 0;
   let busy = false;
+  let visible = false;
+  let progress = null;
+  const insightQuestions = {only: '只看这个分类', exclude: '排除这项再算'};
+  const stages = {querying: '查询账单', comparing: '对比收支', checking: '核对记录', composing: '整理说明'};
   // 已渲染过的轮数：轮询会重建整段 HTML，只有新增的轮次才播入场动画，避免反复闪烁。
   let renderedTurns = 0;
   // 用户手动切换后，轮询重建 HTML 时保留展开状态。
@@ -235,7 +240,7 @@ const AssistantScreen = (() => {
     let config;
     try { config = JSON.parse(bridge.assistantSnapshot()); }
     catch (_) { return analysisReady(localOnly); }
-    if (!config?.allowed) return analysisReady('请先在助手设置中授权发送对话与统计汇总。');
+    if (!config?.allowed) return analysisReady('请先在 AI 中心开启账本助手并授权统计摘要。');
     const {baseUrl, model} = config;
     const {metric, revision, comparison: {current, previous}} = context;
     if (![current, previous].every(slice => Number.isSafeInteger(slice.amountCents) &&
@@ -262,6 +267,11 @@ const AssistantScreen = (() => {
     confirm.onclick = () => {
       if (!confirm.isConnected || analysisId || !statisticsContext()) return;
       try {
+        const latest = JSON.parse(bridge.assistantSnapshot());
+        if (!latest.allowed || latest.policyRevision !== config.policyRevision ||
+            latest.baseUrl !== baseUrl || latest.model !== model) {
+          return analysisReady('助手的设置已变化，请重新发起解读。');
+        }
         const input = {baseUrl, model, metric, revision, current, previous, consent: true};
         const result = JSON.parse(bridge.assistantAnalyze(JSON.stringify(input)));
         if (!result.ok || !result.id) return analysisReady(localOnly);
@@ -318,6 +328,8 @@ const AssistantScreen = (() => {
 
   /* ---------- 数据 ---------- */
 
+  const canChat = (cfg = snapshot) => !!cfg?.canUseChatModel;
+
   function readSnapshot() {
     snapshot = JSON.parse(bridge.assistantSnapshot());
     return snapshot;
@@ -331,7 +343,7 @@ const AssistantScreen = (() => {
     const list = snapshot?.sessions || [];
     if (currentId && list.some((item) => item.id === currentId)) return currentId;
     currentId = list[0]?.id || null;
-    if (!currentId) {
+    if (!currentId && canChat()) {
       const created = JSON.parse(bridge.assistantNew());
       currentId = created.ok ? created.session.id : null;
       // 新建后重读列表，否则首次进入会显示「还没有对话」。
@@ -343,6 +355,7 @@ const AssistantScreen = (() => {
   /* ---------- 渲染 ---------- */
 
   function open() {
+    visible = true;
     clearStatistics();
     readSnapshot();
     busy = !!snapshot.runningSession;
@@ -351,37 +364,51 @@ const AssistantScreen = (() => {
     session = currentId ? readSession(currentId) : null;
     draw();
     // 内容高度在首帧后才稳定，补一次滚动，确保打开就停在最新一轮。
-    scrollBottom();
-    requestAnimationFrame(scrollBottom);
-    setTimeout(scrollBottom, 120);
+    scrollLatest();
+    requestAnimationFrame(scrollLatest);
+    setTimeout(scrollLatest, 120);
     startPolling();
   }
 
+  function refresh() {
+    if (!visible) return;
+    readSnapshot();
+    busy = !!snapshot.runningSession;
+    if (busy) currentId = snapshot.runningSession;
+    ensureSession();
+    session = currentId ? readSession(currentId) : null;
+    draw();
+  }
+
   function close() {
-    if (el('asst-confirm')) closeSheet(false);
+    if (visible && busy) bridge.assistantCancel();
+    visible = false;
+    busy = false;
+    progress = null;
     if (page !== 'stats') clearStatistics();
     stopPolling();
   }
 
   function startPolling() {
     stopPolling();
-    // 运行中加密到 300ms 才能看到逐字出现；空闲时回落，减少无谓读取。
+    // 运行时复用同一次轮询读取进度和回复。
     const tick = () => {
       if (typeof page !== 'undefined' && page !== 'assistant') {
         stopPolling();
         return;
       }
       const before = busy;
+      const policyRevision = snapshot?.policyRevision;
       readSnapshot();
       const running = !!snapshot.runningSession;
       busy = running;
-      if (running || before) {
+      if (running || before || policyRevision !== snapshot.policyRevision) {
+        if (policyRevision !== snapshot.policyRevision) ensureSession();
         session = currentId ? readSession(currentId) : null;
         drawList();
         drawLog();
         drawComposer();
-        // 新内容到达时跟到底部，不打断用户上翻查看历史的手势。
-        if (running || before) scrollBottom();
+        if (running || before) scrollLatest();
       }
       if (!running && Date.now() > pollDeadline) {
         poller = null;
@@ -402,7 +429,6 @@ const AssistantScreen = (() => {
     drawList();
     drawLog();
     drawComposer();
-    drawSetup();
   }
 
   /** 会话按最后活动时间分组，和列表本身的时间倒序一致。 */
@@ -450,23 +476,93 @@ const AssistantScreen = (() => {
     });
   }
 
+  function updateProgress(turns) {
+    const event = snapshot?.progress;
+    const index = turns.length - 1;
+    if (!busy || !event || snapshot.runningSession !== currentId || session?.id !== currentId || turns[index]?.state !== 'running') {
+      progress = null;
+      return;
+    }
+    if (progress?.sessionId !== currentId || progress.turnIndex !== index) progress = null;
+    if (event.sessionId !== currentId || event.turnIndex !== index || !Number.isSafeInteger(event.seq) ||
+        event.seq <= (progress?.seq ?? -1) || !Object.keys(stages).includes(event.stage)) return;
+    progress = event;
+  }
+
+  function renderProgress() {
+    const {stage, completed, unavailable} = progress;
+    // 仅渲染固定文案。同一阶段缺数据时优先显示缺失提示，不能同时打勾。
+    const steps = Object.keys(stages).map(key => {
+      if (key === stage) return '';
+      if (Array.isArray(unavailable) && unavailable.includes(key)) return `<span>${stages[key]} · 数据不足或暂不可用</span>`;
+      if (Array.isArray(completed) && completed.includes(key)) return `<span>✓ ${stages[key]}</span>`;
+      return '';
+    });
+    return `<div class="asst-progress" role="status">${steps.join('')}<strong>正在${stages[stage]}…</strong></div>`;
+  }
+
+  function unconfiguredCopy() {
+    const cfg = snapshot || {};
+    if (!cfg.assistantEnabled) {
+      return {
+        title: '账本助手未开启',
+        desc: '请在「AI 中心」开启账本助手并完成授权后开始对话。',
+      };
+    }
+    const hasService = Boolean(cfg.baseUrl && cfg.model && cfg.hasApiKey && !cfg.apiKeyBroken);
+    if (!hasService) {
+      return {
+        title: cfg.apiKeyBroken ? 'AI 模型 Key 已失效' : '请先配置 AI 模型服务',
+        desc: '请在「AI 中心」填写服务地址、模型名称与 API Key，并开启账本助手授权。',
+      };
+    }
+    return {
+      title: '请先授权账本助手发送对话',
+      desc: '请在「AI 中心」勾选「允许向当前服务发送对话」并保存配置。',
+    };
+  }
+
   function drawLog() {
     const box = el('asst-log');
     if (!box) return;
     const turns = session?.turns || [];
+    const ready = canChat();
+    updateProgress(turns);
     if (turns.length === 0) {
       renderedTurns = 0;
+      if (!ready) {
+        const copy = unconfiguredCopy();
+        box.innerHTML = `<div class="asst-unconfigured">
+          <div class="asst-unconfigured-icon" aria-hidden="true"><i class="fa-solid fa-wand-magic-sparkles"></i></div>
+          <h2>${escapeHtml(copy.title)}</h2>
+          <p>${escapeHtml(copy.desc)}</p>
+          <button type="button" id="asst-go-ai" class="asst-go-ai-btn">前往 AI 中心配置</button>
+        </div>`;
+        el('asst-go-ai').onclick = openSharedAiSettings;
+        return;
+      }
       box.innerHTML = `<div class="asst-empty">
         <p>试试这样问：</p>
         <button type="button" data-q="这个月外卖花了多少">这个月外卖花了多少</button>
         <button type="button" data-q="和上个月比呢">和上个月比呢</button>
         <button type="button" data-q="这个月支出按分类排行">这个月支出按分类排行</button>
       </div>`;
-      box.querySelectorAll('[data-q]').forEach((b) => (b.onclick = () => send(b.dataset.q)));
+      box.querySelectorAll('[data-q]').forEach((button) => {
+        button.disabled = busy || !ready;
+        button.onclick = () => send(button.dataset.q);
+      });
       return;
     }
-    box.innerHTML = turns.map((turn, i) => renderTurn(turn, i >= renderedTurns, `${session.id}:${i}`, i)).join('');
+    const banner = !ready ? (() => {
+      const copy = unconfiguredCopy();
+      return `<div class="asst-unconfigured-banner" role="status">
+        <span>${escapeHtml(copy.title)}，需在 AI 中心完成配置后继续提问。</span>
+        <button type="button" id="asst-go-ai">前往配置</button>
+      </div>`;
+    })() : '';
+    box.innerHTML = turns.map((turn, i) => renderTurn(turn, i >= renderedTurns, `${session.id}:${i}`, i)).join('') + banner;
     renderedTurns = turns.length;
+    if (el('asst-go-ai')) el('asst-go-ai').onclick = openSharedAiSettings;
     box.querySelectorAll('[data-detail]').forEach((button) => {
       button.onclick = () => openDetail(JSON.parse(button.dataset.detail));
     });
@@ -488,18 +584,25 @@ const AssistantScreen = (() => {
     });
     // 澄清候选：点选后按原问句重跑，候选由本地提交，模型不参与选择。
     box.querySelectorAll('[data-choice-value]').forEach((button) => {
+      const index = Number(button.dataset.choiceIndex);
+      button.disabled = index !== turns.length - 1 || busy || !ready;
       button.onclick = () => {
-        const index = Number(button.dataset.choiceIndex);
-        previewChat(turns[index].question, {index, field: button.dataset.choiceField, value: button.dataset.choiceValue});
+        if (!button.isConnected || button.disabled) return;
+        const choice = {index, field: button.dataset.choiceField, value: button.dataset.choiceValue};
+        previewChat(turns[index].question, {choice});
       };
     });
-    box.querySelectorAll('[data-report-records]').forEach((button) => {
+    box.querySelectorAll('[data-report-records]').forEach(button => {
       button.onclick = () => {
-        const { detail, category, count, amount } = JSON.parse(button.dataset.reportRecords);
-        const direction = detail.direction;
-        const title = category == null ? '本期相关账单' : `${categoryLabel(category || '其他', direction)}账单`;
-        showStatisticsDetails(title, detail, direction, category, count, amount,
-          (beforeAt, beforeId) => bridge.assistantReportRecords(JSON.stringify(detail), category != null, category ?? '', beforeAt, beforeId));
+        if (!button.isConnected) return;
+        openReportRecords(JSON.parse(button.dataset.reportRecords));
+      };
+    });
+    box.querySelectorAll('[data-insight-selection]').forEach(button => {
+      button.onclick = () => {
+        if (!button.isConnected) return;
+        const selection = JSON.parse(button.dataset.insightSelection);
+        previewChat(insightQuestions[selection.action], {insightSelection: selection});
       };
     });
     // 旧卡片保留原来的账单跳转，报告使用上方的精确筛选。
@@ -510,36 +613,62 @@ const AssistantScreen = (() => {
         direction: node.dataset.jumpDirection || '',
       });
     });
+    box.querySelectorAll('[data-asst-retry]').forEach(button => {
+      button.onclick = () => {
+        if (!button.isConnected) return;
+        const retryIndex = Number(button.dataset.asstRetry);
+        previewChat(turns[retryIndex].question, {retryIndex});
+      };
+    });
+    box.querySelectorAll('[data-asst-pending]').forEach(button => {
+      button.onclick = () => {
+        if (!button.isConnected) return;
+        const pendingIndex = Number(button.dataset.asstPending);
+        previewChat(turns[pendingIndex].pendingAction.question, {pendingIndex});
+      };
+    });
     // 建议追问：直接在当前会话里继续问，和空态推荐问句共用 data-q。
     box.querySelectorAll('[data-q]').forEach((button) => {
-      button.onclick = () => send(button.dataset.q);
+      button.onclick = () => { if (button.isConnected) send(button.dataset.q); };
+    });
+    box.querySelectorAll('[data-q],[data-insight-selection]').forEach(button => {
+      button.disabled = busy || !ready;
     });
   }
 
-  /** 聊天布局下滚动容器是日志区，进入时定位到最新一轮。 */
-  function scrollBottom() {
+  /** 长报告从最新一轮的结论开始读，其余消息跟到底部。 */
+  function scrollLatest() {
     const log = el('asst-log');
-    if (log) log.scrollTop = log.scrollHeight;
+    if (!log) return;
+    const last = log.lastElementChild;
+    if (!busy && last?.querySelector('.asst-insight')) {
+      log.scrollTop += last.getBoundingClientRect().top - log.getBoundingClientRect().top;
+    } else log.scrollTop = log.scrollHeight;
   }
 
   function renderTurn(turn, isNew, key, index) {
     const state = turn.state || 'completed';
     const status = turn.status || '';
-    const cards = turn.cards || [];
-    const reports = cards.filter((card) => card.kind === 'report');
-    const stats = cards.filter((card) => card.kind !== 'report');
+    const cards = Array.isArray(turn.cards) ? turn.cards.slice(0, 2) : [];
+    const explanation = turn.explanation || cards.find(card => card.kind === 'insight')?.explanation;
+    const reports = cards.map((card, cardIndex) => {
+      if (card.kind === 'report') return renderReport(card);
+      if (card.kind === 'insight') return renderInsight(card, index, cardIndex, turn);
+      return '';
+    });
+    const stats = cards.filter(card => !['report', 'insight'].includes(card.kind));
     // 每条说明带错误标记，失败文案单独着色，其余保持中性灰。
     const notes = [];
     if (state === 'completed' && turn.explanation && !turn.answerVersion) {
       notes.push({text: '历史回答，文中数字未经本地核验。'});
     }
-    // 已有流式文本时不再显示「正在查询」；卡片先到时换成整理说明的提示。
-    if (state === 'running' && !turn.explanation) {
-      notes.push({ text: cards.length ? '已查到，正在整理说明…' : statusText('running') });
+    const progressText = state === 'running' && progress?.turnIndex === index ? renderProgress() : '';
+    if (state === 'running') {
+      if (!progressText && !explanation) notes.push({text: '正在处理…'});
     }
     else if (state === 'interrupted') notes.push({ text: '本轮已停止' });
-    else if (state === 'failed') notes.push({ text: turn.error || '查询失败，可重试', error: true });
-    else if (status && status !== 'ok') notes.push({ text: statusText(status) });
+    else if (state === 'failed') notes.push({ text: turn.error || '本轮处理失败，可重新提问。', error: true });
+    else if (status && status !== 'ok' && !explanation) notes.push({ text: statusText(status) });
     // 澄清卡：候选来自本地查询，用户点一下就把选择带回原问句。
     const choice = turn.choice;
     const choices = choice && Array.isArray(choice.candidates) && choice.candidates.length
@@ -547,45 +676,144 @@ const AssistantScreen = (() => {
           `<button type="button" class="asst-choice" data-choice-index="${index}" data-choice-field="${escapeHtml(choice.field)}" data-choice-value="${escapeHtml(candidate)}">${escapeHtml(candidate)}</button>`).join('')}</div>`
       : '';
     const followUps = followUpsFor(turn);
-    return `<div class="asst-turn${isNew ? ' is-new' : ''}">
+    const chatFailure = state === 'failed' && turn.errorDetail === 'ChatUnavailable';
+    const latest = !busy && canChat() && index === session.turns.length - 1;
+    const pending = latest && state === 'completed' && turn.pendingAction?.label && turn.pendingAction?.question
+      ? turn.pendingAction : null;
+    const retry = latest && snapshot?.canUseChatModel && chatFailure && turn.retryable === true;
+    const source = turnSource(turn, reports.some(Boolean) || stats.length > 0);
+    return `<div data-turn-index="${index}" class="asst-turn${isNew ? ' is-new' : ''}">
       <div class="asst-question">${escapeHtml(turn.question || '')}</div>
       <div class="asst-answer">
+        ${progressText}
         ${notes.map((note) => `<p class="asst-note${note.error ? ' is-error' : ''}">${escapeHtml(note.text)}</p>`).join('')}
-        ${turn.explanation ? `<div class="asst-note asst-md${state === 'running' ? ' is-streaming' : ''}">${renderMarkdown(turn.explanation)}</div>` : ''}
-        ${state === 'failed' && turn.errorDetail ? `<p class="asst-diag">诊断码：${escapeHtml(turn.errorDetail)}</p>` : ''}
+        ${explanation ? `<div class="asst-note asst-md${state === 'running' ? ' is-streaming' : ''}">${renderMarkdown(explanation)}</div>` : ''}
+        ${state === 'failed' && !chatFailure && turn.errorDetail ? `<p class="asst-diag">诊断码：${escapeHtml(turn.errorDetail)}</p>` : ''}
         ${choices}
-        ${reports.map(renderReport).join('')}
+        ${reports.join('')}
         ${stats.length ? `<div class="asst-stats">
           <button type="button" class="asst-stats-toggle" data-stats="${escapeHtml(key)}" data-local="${stats.some(card => card.localFallback)}" aria-expanded="false">查看统计 (${stats.length})</button>
           <div class="asst-stats-body" hidden>${stats.map(renderCard).join('')}</div>
         </div>` : ''}
+        ${source ? `<div class="asst-source">${source}</div>` : ''}
+        ${retry ? `<div class="asst-follow"><button type="button" data-asst-retry="${index}">再试一次</button></div>` : ''}
+        ${pending ? `<div class="asst-follow"><button type="button" data-asst-pending="${index}">${escapeHtml(pending.label)}</button></div>` : ''}
         ${followUps.length ? `<div class="asst-follow">${followUps.map((q) =>
           `<button type="button" data-q="${escapeHtml(q)}">${escapeHtml(q)}</button>`).join('')}</div>` : ''}
       </div>
     </div>`;
   }
 
-  /** 两个可点的追问，只用已查到的分类/商户，不额外请模型生成。 */
+  function turnSource(turn, hasCards) {
+    if (turn.state === 'running' || turn.state === 'interrupted') return '';
+    if (turn.source === 'model') return hasCards ? '模型协助解读' : '模型协助';
+    return '';
+  }
+
+  /** 建议问句只使用通用文本，不能将本地分组名称拼进对话历史。 */
   function followUpsFor(turn) {
     if (turn.state !== 'completed' || (turn.status && turn.status !== 'ok')) return [];
-    const card = (turn.cards || [])[0];
-    if (!card) return [];
+    const card = turn.cards?.[0];
+    if (!card || turn.cards.some(item => item.kind === 'insight')) return [];
     const word = /收入/.test(turn.question || '') ? '收入' : '支出';
-    const top = (card.rows || [])[0]?.name || '';
-    let list;
-    if (card.kind === 'breakdown' && top) {
-      const amountAsk = word === '收入' ? `${top}这个月收入多少` : `${top}这个月花了多少`;
-      list = [`${top}最近半年走势`, amountAsk];
-    } else if (card.kind === 'summary') {
-      list = [`这个月${word}按分类排行`, `最近半年${word}走势`];
-    } else if (card.kind === 'trend') {
-      list = ['和上个月比', `这个月${word}按分类排行`];
-    } else if (card.kind === 'compare') {
-      list = [`这个月${word}按分类排行`, `最近半年${word}走势`];
-    } else {
-      list = [`这个月${word}按分类排行`, '和上个月比'];
+    const ranking = `这个月${word}按分类排行`;
+    const trend = `最近半年${word}走势`;
+    const list = card.kind === 'trend' ? ['和上个月比', ranking]
+      : card.kind === 'breakdown' ? [trend, '和上个月比']
+      : card.kind === 'report' || card.kind === 'list' ? [ranking, '和上个月比'] : [ranking, trend];
+    return list.filter(q => q !== turn.question);
+  }
+
+  function openReportRecords({detail, category, count, amount}) {
+    const direction = detail.direction;
+    const title = category == null ? '相关账单' : `${categoryLabel(category || '其他', direction)}账单`;
+    showStatisticsDetails(title, detail, direction, category, count, amount, (beforeAt, beforeId) => {
+      const page = bridge.assistantReportRecords(JSON.stringify(detail), category != null, category ?? '', beforeAt, beforeId);
+      const latest = JSON.parse(page);
+      const changed = latest.ok && ((Number.isFinite(amount) && latest.amount !== amount) ||
+        (Number.isFinite(count) && latest.count !== count));
+      if (changed || latest.stale === true) {
+        // 分页组件在 loadPage 返回后同步重绘弹层，再附加原报告的过期提示。
+        queueMicrotask(() => showReportUpdate(latest.stale === true));
+      }
+      return page;
+    });
+  }
+
+  function showReportUpdate(stale) {
+    const content = el('sheet-content');
+    const summary = content.querySelector('.sheet-copy');
+    if (!summary || !el('sheet').open) return;
+    if (stale) {
+      // 候选与原报告已不匹配，不能继续翻页或沿用原笔数与金额。
+      summary.textContent = '原核对项已失效。';
+      content.replaceChildren(summary);
     }
-    return [...new Set(list)].filter((q) => q !== turn.question).slice(0, 2);
+    summary.insertAdjacentHTML('afterend', `<div class="asst-report-update" role="status">
+      <span>账本已更新，${stale ? '可返回对话重新提问。' : '当前明细与历史报告不同。'}</span>
+      <button type="button">返回对话</button></div>`);
+    summary.nextElementSibling.querySelector('button').onclick = () => {
+      closeSheet(false);
+      el('asst-question').focus();
+    };
+  }
+
+  // 只有原生端能按同一口径重新核对的分类行，才提供本地追问。
+  function selectableCategory(turn, card, row) {
+    return turn?.state === 'completed' && turn.status === 'ok' && card?.kind === 'insight' &&
+      card.schemaVersion === 1 && card.insightKind === 'attribution' && card.detail?.carry &&
+      typeof row?.category === 'string' && row.category.trim() && Array.isArray(row.periods) &&
+      [2, 4].includes(row.periods.length) && row.periods.every(period =>
+        period?.detail && Number.isSafeInteger(period.amount) && Number.isSafeInteger(period.count));
+  }
+
+  function renderInsight(card, turnIndex, cardIndex, turn) {
+    if (card.schemaVersion !== 1 || !Array.isArray(card.sections)) {
+      return '<p class="asst-note">当前版本无法显示此报告，请重新查询。</p>';
+    }
+    // 所有增减项共用同一尺度，以中线区分方向，精确金额始终带符号。
+    let peak = 1;
+    for (const section of card.sections) {
+      if (!Array.isArray(section?.rows)) continue;
+      for (const row of section.rows) if (Number.isSafeInteger(row?.delta)) peak = Math.max(peak, Math.abs(row.delta));
+    }
+    const sections = card.sections.map((section, sectionIndex) => {
+      if (!Array.isArray(section?.rows)) return '';
+      const rows = section.rows.map((row, rowIndex) => {
+        if (!row) return '';
+        const target = {turnIndex, cardIndex, sectionIndex, rowIndex};
+        const actions = selectableCategory(turn, card, row)
+          ? Object.entries(insightQuestions).map(([action, question]) => `<button type="button" ${busy ? 'disabled' : ''}
+              data-insight-selection="${escapeHtml(JSON.stringify({...target, action}))}">${question}</button>`).join('') : '';
+        const delta = Number.isSafeInteger(row.delta) ? row.delta : null;
+        const value = row.value || (delta === null ? '' : `${delta > 0 ? '+' : ''}${money(delta)}`);
+        const bar = delta === null ? '' : `<span class="asst-trend-bar${delta < 0 ? ' is-less' : ''}" aria-hidden="true">
+          <i style="width:${Math.abs(delta) / peak * 50}%"></i></span>`;
+        // 月均值仅用于对比，明细只跳转到实际发生过的月份。
+        const periods = Array.isArray(row.periods) ? row.periods : row.detail ? [row] : [];
+        const links = periods.map(period => {
+          if (!period?.detail || !Number.isSafeInteger(period.count) || !Number.isSafeInteger(period.amount)) return '';
+          const {detail, count, amount} = period;
+          const category = period.category ?? row.category ?? null;
+          const payload = escapeHtml(JSON.stringify({detail, category, count, amount}));
+          const label = period === row ? '查看明细' : `${period.label}明细`;
+          return `<button type="button" data-report-records="${payload}">${escapeHtml(label)} <span aria-hidden="true">›</span></button>`;
+        }).join('');
+        return `<div class="asst-insight-row" role="group" aria-label="${escapeHtml(row.label)}">
+          <div class="asst-insight-line"><span>${escapeHtml(row.label)}</span><strong>${escapeHtml(value)}</strong></div>
+          ${bar}
+          ${links ? `<div class="asst-insight-links">${links}</div>` : ''}
+          ${actions ? `<div class="asst-insight-actions">${actions}</div>` : ''}
+        </div>`;
+      }).join('');
+      return `<div class="asst-insight-section">${section.title ? `<h3>${escapeHtml(section.title)}</h3>` : ''}${rows}</div>`;
+    });
+    const range = card.from && card.through ? `<small>${escapeHtml(card.from)} 至 ${escapeHtml(card.through)}</small>` : '';
+    const filters = Array.isArray(card.filters) ? card.filters
+      .filter(item => item && !['日期', '方向'].includes(item.label))
+      .map(item => `${item.label}：${item.value}`).join(' · ') : '';
+    return `<section class="asst-card asst-insight"><header><h2>${escapeHtml(card.title)}</h2>${range}
+      ${filters ? `<small>${escapeHtml(filters)}</small>` : ''}</header>${sections.join('')}</section>`;
   }
 
   function renderReport(card) {
@@ -607,11 +835,11 @@ const AssistantScreen = (() => {
     const extraFilters = (card.filters || []).filter((filter) => !['日期', '方向'].includes(filter.label));
     // 横条只表示增加额，金额标签给出精确数值，点整行核对本期账单。
     return `<section class="asst-card asst-report" aria-label="本期${name}报告">
-      <div class="asst-report-total"><span>本期${name}</span><strong>${format(card.current)}</strong></div>
+      <div class="asst-report-total"><span>本期${name}</span><strong>${money(card.current)}</strong></div>
       <div class="asst-report-meta">${escapeHtml(card.from)} 至 ${escapeHtml(card.through)} · ${Number(card.count)} 笔</div>
       <div class="asst-report-compare"><span>${headline}</span>${card.base == null || trend === 'flat' ? '' :
         `<strong class="${tone}">${card.delta === 0 ? '' : signed(card.delta)}${card.ratio == null ? '' : `（${(Math.abs(card.ratio) * 100).toFixed(1)}%）`}</strong>`}</div>
-      ${card.base == null ? '' : `<div class="asst-report-meta">同期月均 ${format(card.base)} · 较上月同期 ${signed(card.previousDelta)}</div>`}
+      ${card.base == null ? '' : `<div class="asst-report-meta">同期月均 ${money(card.base)} · 较上月同期 ${signed(card.previousDelta)}</div>`}
       ${basePeriods ? `<div class="asst-report-meta">比较日期：${escapeHtml(basePeriods)}</div>` : ''}
       ${extraFilters.length ? `<div class="asst-report-meta">${escapeHtml(extraFilters.map((item) => `${item.label}：${item.value}`).join(' · '))}</div>` : ''}
       ${rows.length ? `<div class="asst-report-groups ${income ? 'is-income' : ''}">
@@ -819,184 +1047,93 @@ const AssistantScreen = (() => {
     }[status] || '';
   }
 
-  let setupRequested = false;
-
   function drawComposer() {
-    const allowed = !!snapshot?.allowed;
-    const setupOpen = !allowed || setupRequested;
+    const config = snapshot || {};
+    composerPolicyRevision = config.policyRevision;
+    const enabled = canChat(config);
     const input = el('asst-question');
-    const sendButton = el('asst-send');
-    const stopButton = el('asst-stop');
-    const sub = document.querySelector('#assistant .v21-header .subtitle');
-    if (sub) {
-      sub.textContent = allowed && snapshot?.model
-        ? `复用我的 AI · ${snapshot.model}`
-        : '用一句话查账，结果在本地展示';
-    }
     if (!input) return;
-    input.disabled = setupOpen || busy;
-    sendButton.hidden = busy;
-    stopButton.hidden = !busy;
-    sendButton.disabled = setupOpen || busy;
-    input.placeholder = allowed ? '问一句…' : '请先在「我的 → AI」配置并启用模型';
-    // 展开设置时整页可滚动，避免长地址或说明被裁掉。
-    el('assistant').classList.toggle('setup-open', setupOpen);
+    input.disabled = !enabled || busy;
+    el('asst-send').hidden = busy;
+    el('asst-stop').hidden = !busy;
+    el('asst-send').disabled = input.disabled;
+    el('asst-new').disabled = !enabled;
+    input.placeholder = enabled ? '问一句…' : '请先在 AI 中心开启并授权账本助手';
   }
 
   function openSharedAiSettings() {
-    setupRequested = false;
-    if (typeof go === 'function') go('settings');
-    if (typeof openSettingsPanel === 'function') {
+    if (typeof openAiCenterPanel === 'function') {
+      openAiCenterPanel();
+    } else if (typeof openSettingsPanel === 'function') {
       if (typeof drawVisionAi === 'function') drawVisionAi();
-      openSettingsPanel('vision-ai', 'AI', '统一管理模型服务、能力开关与 Token 消耗');
+      openSettingsPanel('vision-ai', 'AI 中心', '统一管理模型服务、账本助手与 Token 消耗');
     } else if (typeof go === 'function') {
       go('vision-ai');
     }
   }
 
-  function drawSetup(addressChanged = false) {
-    const box = el('asst-setup');
-    if (!box) return;
-    const config = snapshot || {};
-    let toggle = el('asst-settings');
-    if (!toggle) {
-      toggle = document.createElement('button');
-      toggle.type = 'button';
-      toggle.id = 'asst-settings';
-      toggle.textContent = '设置';
-      toggle.setAttribute('aria-controls', 'asst-setup');
-      el('asst-history-open').before(toggle);
-      toggle.onclick = () => {
-        readSnapshot();
-        setupRequested = !setupRequested;
-        drawComposer();
-        drawSetup();
-      };
-    }
-    toggle.hidden = !config.allowed;
-    box.hidden = !!config.allowed && !setupRequested;
-    toggle.setAttribute('aria-expanded', String(!box.hidden));
-    if (box.hidden) return;
-
-    const baseUrl = config.baseUrl || '';
-    const model = config.model || '';
-    const hasService = Boolean(baseUrl && model && config.hasApiKey && !config.apiKeyBroken);
-    const statusText = config.apiKeyBroken
-      ? 'API Key 已失效'
-      : hasService
-        ? (config.allowed ? '已就绪' : '已配置待授权')
-        : '未完成配置';
-
-    box.innerHTML = `
-      <div class="asst-shared-card">
-        <div class="asst-shared-head">
-          <span class="asst-shared-badge"><i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i> 复用「我的 → AI」配置</span>
-          <span class="asst-shared-state${hasService ? ' is-ready' : ''}">${statusText}</span>
-        </div>
-        <div class="asst-shared-meta">
-          <div><span>当前模型</span><b>${escapeHtml(model || '未填写模型')}</b></div>
-          <div><span>服务地址</span><small class="asst-address" id="asst-service-address">${escapeHtml(baseUrl || '未配置服务地址')}</small></div>
-        </div>
-        <button type="button" id="asst-open-ai" class="${hasService ? 'asst-link-btn' : 'asst-primary-btn'}">
-          <i class="fa-solid fa-sliders" aria-hidden="true"></i> ${hasService ? '前往「我的 → AI」调整模型或查看 Token' : '前往「我的 → AI」配置模型服务'}
-        </button>
-      </div>
-      ${hasService ? `
-        <p class="asst-warn" id="asst-disclosure"><strong>会发送</strong>：你主动发送的问题、近期问句、查询状态，以及账单统计数字（金额、笔数）、日期、收支方向和匿名分组。<br><strong>不发送</strong>：商户、分类名、备注、账户、标签、截图和逐笔记录。</p>
-        <label class="asst-field"><input type="checkbox" id="asst-enabled" ${config.enabled ? 'checked' : ''}> 开启账本助手</label>
-        <label class="asst-field"><input type="checkbox" id="asst-consent" ${!addressChanged && config.chatConsent && config.summaryConsent ? 'checked' : ''}> 我同意向当前 AI 服务发送对话与账单统计摘要</label>
-        <div class="asst-actions">
-          <button type="button" id="asst-save">保存并启用</button>
-          <button type="button" id="asst-test">测试连接</button>
-          <button type="button" id="asst-probe">测试工具能力</button>
-        </div>
-        <p class="muted small" id="asst-test-result" role="status">${escapeHtml(config.testResult || '')}</p>` : ''}`;
-    el('asst-open-ai').onclick = openSharedAiSettings;
-    if (hasService) {
-      el('asst-save').onclick = () => saveSetup(baseUrl, model);
-      el('asst-test').onclick = () => test(false);
-      el('asst-probe').onclick = () => test(true);
-    }
-  }
-
-  /* ---------- 交互 ---------- */
-
-  function saveSetup(baseUrl, model) {
-    const agreed = !!el('asst-consent')?.checked;
-    const result = JSON.parse(bridge.saveAssistant(JSON.stringify({
-      enabled: !!el('asst-enabled')?.checked,
-      chatConsent: agreed,
-      summaryConsent: agreed,
-      model: model || snapshot?.model || '',
-      baseUrl,
-    })));
-    if (result.ok === false) {
-      if (result.addressChanged) {
-        readSnapshot();
-        setupRequested = true;
-        drawComposer();
-        drawSetup(true);
-      }
-      if (el('asst-test-result')) el('asst-test-result').textContent = result.error || '保存失败';
-      return;
-    }
-    setupRequested = false;
-    readSnapshot();
-    draw();
-  }
-
-  function test(withTools) {
-    el('asst-test-result').textContent = '测试中…';
-    bridge.testAssistant(withTools);
-    setTimeout(() => {
-      readSnapshot();
-      if (el('asst-test-result')) el('asst-test-result').textContent = snapshot?.testResult || '测试中…';
-    }, 1200);
-    setTimeout(() => {
-      readSnapshot();
-      if (el('asst-test-result')) el('asst-test-result').textContent = snapshot?.testResult || '';
-    }, 4000);
-  }
-
   function send(question) {
     const text = (question ?? el('asst-question').value).trim();
-    if (!text || busy) return;
-    if (!currentId) ensureSession();
-    previewChat(text);
+    if (!text || busy || !canChat()) return;
+    if (!currentId && ensureSession()) session = readSession(currentId);
+    previewChat(text, {keepDraft: question !== undefined});
   }
 
-  function chatPreview(question, choice) {
+  function chatApproval(question, {choice, insightSelection, retryIndex, pendingIndex}) {
     const config = readSnapshot();
-    if (!config.allowed || config.runningSession || !currentId) return null;
+    if (!canChat(config) || config.runningSession || !currentId || typeof config.policyRevision !== 'string' ||
+        config.policyRevision !== composerPolicyRevision) return null;
     const current = readSession(currentId);
-    if (!current) return null;
+    if (!current || typeof current.sessionRevision !== 'string' || current.id !== session?.id ||
+        current.sessionRevision !== session.sessionRevision) return null;
     const turns = current.turns || [];
     if (choice) {
       const source = turns[choice.index];
-      if (source?.question !== question || source.choice?.field !== choice.field ||
-          !source.choice.candidates.includes(choice.value)) return null;
+      if (choice.index !== turns.length - 1 || source?.question !== question || source.choice?.field !== choice.field ||
+          !source.choice.candidates?.includes(choice.value)) return null;
     }
-    const history = turns.filter(turn => turn.state === 'completed' && turn.question?.trim())
-      .slice(-6).map(turn => [turn.question, turn.status ?? 'ok']);
-    return {sessionId: currentId, question, history, consent: true, model: config.model, baseUrl: config.baseUrl,
-      ...(choice ? {choiceIndex: choice.index} : {})};
+    if (insightSelection) {
+      const {turnIndex, cardIndex, sectionIndex, rowIndex, action} = insightSelection;
+      const source = turns[turnIndex];
+      const card = source?.cards?.[cardIndex];
+      const row = card?.sections?.[sectionIndex]?.rows?.[rowIndex];
+      if (!selectableCategory(source, card, row) || question !== insightQuestions[action]) return null;
+    }
+    if (retryIndex !== undefined) {
+      const turn = turns[retryIndex];
+      if (!config.canUseChatModel || retryIndex !== turns.length - 1 || turn?.question !== question ||
+          turn.state !== 'failed' || turn.errorDetail !== 'ChatUnavailable' || turn.retryable !== true) return null;
+    }
+    if (pendingIndex !== undefined && (pendingIndex !== turns.length - 1 ||
+        turns[pendingIndex]?.pendingAction?.question !== question)) return null;
+    return {sessionId: currentId, question, policyRevision: config.policyRevision, sessionRevision: current.sessionRevision,
+      ...(choice ? {choiceIndex: choice.index} : {}), ...(insightSelection ? {insightSelection} : {}),
+      ...(retryIndex !== undefined ? {retryIndex} : {})};
   }
 
-  function previewChat(question, choice) {
+  function previewChat(question, action = {}) {
     if (busy || !question) return;
-    const preview = chatPreview(question, choice);
-    if (!preview) return notify('请检查助手设置和当前会话后重试');
-    const approval = JSON.stringify(preview);
+    if (question.length > 500) return notify('问题请控制在 500 字以内');
+    const payload = chatApproval(question, action);
+    if (!payload) {
+      busy = !!snapshot?.runningSession;
+      session = currentId ? readSession(currentId) : null;
+      draw();
+      return notify('助手设置或当前对话已变化，请重试');
+    }
+    const {choice, insightSelection, retryIndex, pendingIndex, keepDraft} = action;
+    const approval = JSON.stringify(payload);
     const result = JSON.parse(choice ? bridge.assistantChoose(approval, choice.field, choice.value)
       : bridge.assistantAsk(approval, question));
     if (result.ok === false) return notify(result.error || '发送失败');
     const input = el('asst-question');
-    if (!choice && input.value.trim() === question) input.value = '';
+    if (!keepDraft && !choice && !insightSelection && retryIndex === undefined && pendingIndex === undefined &&
+        input.value.trim() === question) input.value = '';
     busy = true;
     session = readSession(currentId);
     drawLog();
     drawComposer();
-    scrollBottom();
+    scrollLatest();
     pollDeadline = Date.now() + 90_000;
     startPolling();
   }
@@ -1016,7 +1153,7 @@ const AssistantScreen = (() => {
     if (busy) stop();
     currentId = created.session.id;
     renderedTurns = 0;
-    session = created.session;
+    session = readSession(currentId);
     readSnapshot();
     draw();
     closeHistory();
@@ -1049,6 +1186,7 @@ const AssistantScreen = (() => {
       }
       closeSheet();
       readSnapshot();
+      session = readSession(currentId);
       drawList();
       notify('已重命名');
     };
@@ -1072,6 +1210,7 @@ const AssistantScreen = (() => {
       </div>`);
     el('asst-remove-confirm').onclick = () => {
       closeSheet();
+      if (busy) stop();
       bridge.assistantDelete(currentId);
       currentId = null;
       readSnapshot();
@@ -1118,7 +1257,7 @@ const AssistantScreen = (() => {
       if (event.target === event.currentTarget) closeHistory();
     });
     el('asst-question').addEventListener('keydown', (event) => {
-      if (event.key === 'Enter' && !event.shiftKey) {
+      if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
         event.preventDefault();
         send();
       }
@@ -1129,5 +1268,5 @@ const AssistantScreen = (() => {
     return String(value ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
   }
 
-  return { open, close, bind, showStatistics, refreshStatistics, statisticsContext };
+  return { open, close, bind, refresh, showStatistics, refreshStatistics, statisticsContext };
 })();

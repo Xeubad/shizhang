@@ -154,32 +154,18 @@ class LedgerWebBridge(private val activity: MainActivity) {
         }
         val settings = app.visionSettings
         synchronized(settings) {
-            val previousBaseUrl = settings.config().baseUrl
-            settings.save(enabled, consent, provider, baseUrl, model, retries, input.optString("apiKey"))
-            // 账本助手直接复用「我的 → AI」的服务地址、Key 与模型，不再重复配置。
-            val hasAssistantToggle = input.has("assistantEnabled")
-            val assistantOn = if (hasAssistantToggle) input.optBoolean("assistantEnabled", true) else enabled
-            if (enabled && consent && baseUrl.isNotBlank() && model.isNotBlank()) {
-                app.assistant.settings.save(
-                    enabled = assistantOn,
-                    chatConsent = assistantOn,
-                    model = model,
-                    baseUrl = baseUrl,
-                    summaryConsent = assistantOn,
-                )
-            } else if (!enabled) {
-                // 仅同步停用聊天授权，保留用户在能力开关上的偏好选择。
-                app.assistant.settings.save(
-                    enabled = if (hasAssistantToggle) assistantOn else app.assistant.settings.config().enabled,
-                    chatConsent = false,
-                    model = model,
-                    baseUrl = baseUrl,
-                    summaryConsent = false,
-                )
-            } else if (previousBaseUrl != baseUrl) {
+            val previous = settings.config()
+            val suppliedKey = input.optString("apiKey")
+            settings.save(enabled, consent, provider, baseUrl, model, retries, suppliedKey)
+            // 截图授权不能授予助手外发权限。服务身份改变时撤销原授权。
+            if (previous.baseUrl != baseUrl || previous.provider != provider || suppliedKey.isNotBlank() ||
+                app.assistant.settings.isUnprovenGrant(app.assistant.settings.config(), previous)) {
                 app.assistant.settings.clearConsent()
+            } else if (previous.model != model) {
+                app.assistant.settings.settingsChanged()
             }
         }
+        app.assistant.cancel()
         // 能力开关单独保存，旧版本页面不带该字段时保持原值。
         if (input.has("visionEnabled")) {
             app.visionSettings.setVisionCapabilityEnabled(input.optBoolean("visionEnabled", true))
@@ -247,7 +233,11 @@ class LedgerWebBridge(private val activity: MainActivity) {
 
     @JavascriptInterface
     fun clearVisionApiKey(): String = try {
-        app.visionSettings.clearApiKey()
+        synchronized(app.visionSettings) {
+            app.visionSettings.clearApiKey()
+            app.assistant.settings.clearConsent()
+        }
+        app.assistant.cancel()
         app.changed()
         JSONObject().put("ok", true).toString()
     } catch (error: Exception) {
@@ -1522,12 +1512,18 @@ class LedgerWebBridge(private val activity: MainActivity) {
     @JavascriptInterface
     fun assistantSnapshot(): String = JSONObject().apply {
         val shared = app.visionSettings
-        val (config, service, apiKey) = synchronized(shared) {
+        val (config, service) = synchronized(shared) {
             val svc = shared.config()
-            Triple(app.assistant.settings.resolvedConfig(svc), svc, shared.apiKey())
+            app.assistant.settings.resolvedConfig(svc) to svc
         }
         val sameAddress = service.baseUrl.isNotBlank() && config.consentBaseUrl == service.baseUrl
+        val chat = app.assistant.settings.allowsChat(config, service)
         put("enabled", config.enabled)
+        put("assistantEnabled", config.enabled)
+        put("policyRevision", config.policyRevision)
+        put("canUseLocal", false)
+        put("canUseChatModel", chat)
+        put("canSendSummary", chat && config.summaryConsent)
         put("chatConsent", sameAddress && config.chatConsent)
         put("summaryConsent", sameAddress && config.summaryConsent)
         put("model", config.model)
@@ -1536,9 +1532,11 @@ class LedgerWebBridge(private val activity: MainActivity) {
         put("provider", service.provider)
         put("aiEnabled", service.enabled)
         put("hasApiKey", service.hasApiKey)
-        put("apiKeyBroken", service.hasApiKey && apiKey == null)
-        put("allowed", app.assistant.settings.allows(config, service.baseUrl, apiKey))
+        // 凭据解密只发生在实际请求路径，页面快照不读 Key。
+        put("allowed", chat && config.summaryConsent)
         put("runningSession", app.assistant.runningSession ?: JSONObject.NULL)
+        put("historyLimit", net.ankio.ledger.assistant.MAX_HISTORY_TURNS)
+        put("progress", app.assistant.progressSnapshot() ?: JSONObject.NULL)
         put("testing", app.assistantTesting)
         put("testResult", app.assistantTestResult)
         put("sessions", org.json.JSONArray(app.assistant.sessions.sessions()))
@@ -1547,7 +1545,7 @@ class LedgerWebBridge(private val activity: MainActivity) {
     /** 单个会话全文，含历史卡片快照；断网也能读。 */
     @JavascriptInterface
     fun assistantSession(id: String): String = try {
-        app.assistant.sessions.load(id)?.toString() ?: failure("会话不存在").toString()
+        app.assistant.sessionForPage(id)?.toString() ?: failure("会话不存在").toString()
     } catch (error: Exception) {
         failure(error.message ?: "会话读取失败").toString()
     }
@@ -1564,8 +1562,10 @@ class LedgerWebBridge(private val activity: MainActivity) {
     fun assistantReportRecords(detail: String, grouped: Boolean, category: String, beforeAt: Long, beforeId: Long): String = try {
         checkInput(detail.length <= 8192 && category.length <= 1024, "报告筛选无效")
         app.assistant.reportRecords(JSONObject(detail), category.takeIf { grouped }, beforeAt, beforeId).toString()
-    } catch (_: Exception) {
-        failure("明细读取失败，请重试").toString()
+    } catch (error: Exception) {
+        if (error is IllegalArgumentException && error.message == "账本已更新，请重新分析") {
+            failure("账本已更新，请重新分析").put("stale", true).toString()
+        } else failure("明细读取失败，请重试").toString()
     }
 
     private data class StatisticsAnalysis(val id: String, val revision: String)
@@ -1698,21 +1698,25 @@ class LedgerWebBridge(private val activity: MainActivity) {
         val enabled = input.optBoolean("enabled", false)
         val consent = input.opt("chatConsent") == true
         val summaryConsent = input.opt("summaryConsent") == true
+        val mode = when (input.optString("mode")) {
+            "auto" -> net.ankio.ledger.assistant.AssistantMode.AUTO
+            "local" -> net.ankio.ledger.assistant.AssistantMode.LOCAL_ONLY
+            else -> throw IllegalArgumentException("请选择助手模式")
+        }
         val shared = app.visionSettings
         val saved = synchronized(shared) {
             val service = shared.config()
-            val baseUrl = service.baseUrl
-            val model = service.model.trim().ifBlank { input.optString("model", "").trim() }
-            // 页面只提交渲染时看到的地址；服务变动后不能把旧勾选写到新地址。
-            if (input.opt("baseUrl") != baseUrl) return@synchronized false
-            if (enabled) {
-                checkInput(baseUrl.isNotBlank(), "请先在「我的 → AI」中填写服务地址")
-                checkInput(consent, "请先同意发送对话")
-                checkInput(summaryConsent, "请先同意发送账单统计摘要")
-                checkInput(shared.apiKey() != null, "请先在「我的 → AI」中填写 API Key")
-                checkInput(model.isNotBlank(), "请先在「我的 → AI」中填写模型名称")
+            val settings = app.assistant.settings
+            if (input.opt("baseUrl") != service.baseUrl || input.opt("policyRevision") != settings.config().policyRevision) {
+                return@synchronized false
             }
-            app.assistant.settings.save(enabled, consent, model, baseUrl, summaryConsent = summaryConsent)
+            val model = settings.resolvedConfig(service).model
+            if (enabled && consent) {
+                checkInput(service.baseUrl.isNotBlank() && service.hasApiKey && model.isNotBlank(), "请先在「我的 → AI 中心」填写模型服务")
+            }
+            checkInput(!summaryConsent || consent, "发送统计摘要前请先授权对话")
+            settings.save(enabled, consent, model, service.baseUrl, summaryConsent)
+            settings.setMode(mode)
             true
         }
         if (saved) {
@@ -1728,38 +1732,7 @@ class LedgerWebBridge(private val activity: MainActivity) {
 
     /** 连接测试与工具能力探针分开反馈；探针只用固定合成输入，不查询账本。 */
     @JavascriptInterface
-    fun testAssistant(withTools: Boolean) = onMain {
-        if (app.assistantTesting) return@onMain
-        val service = app.visionSettings.config()
-        val config = app.assistant.settings.resolvedConfig(service)
-        val apiKey = app.visionSettings.apiKey()
-        if (apiKey == null || service.baseUrl.isBlank() || config.model.isBlank()) {
-            app.assistantTestResult = "请先在「我的 → AI」填写服务地址、模型和 API Key"
-            app.changed(); return@onMain
-        }
-        app.assistantTesting = true; app.assistantTestResult = ""; app.changed()
-        app.scope.launch {
-            val body = JSONObject().put("model", config.model).put("temperature", 0)
-                .put("messages", org.json.JSONArray().put(JSONObject().put("role", "user")
-                    .put("content", if (withTools) "查询本月支出" else "ping")))
-            if (withTools) {
-                body.put("tools", org.json.JSONArray(net.ankio.ledger.assistant.AssistantTools.declarations().map {
-                    JSONObject().put("type", "function").put("function", net.ankio.ledger.assistant.AssistantOutbound.function(it))
-                }))
-            }
-            app.assistantTestResult = runCatching {
-                val raw = app.assistant.transport.complete(service.baseUrl.trimEnd('/') + "/chat/completions", apiKey, body)
-                net.ankio.ledger.ocr.extractAiTokenUsage(raw, body.toString().length, raw.toString().length)?.let { usage ->
-                    app.tokenUsage.record(net.ankio.ledger.ocr.AiTokenUsageStore.FEATURE_ASSISTANT, config.model, usage)
-                }
-            }.fold(
-                { if (withTools) "模型支持工具调用" else "连接成功" },
-                { it.message ?: "测试失败" },
-            )
-            app.assistantTesting = false
-            app.changed()
-        }
-    }
+    fun testAssistant(withTools: Boolean) = onMain { app.assistant.testService(withTools) }
 
     @JavascriptInterface
     fun setCategoryBudget(category: String, amount: String): String = try {

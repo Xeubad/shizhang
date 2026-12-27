@@ -202,6 +202,7 @@ function openCategoryManager(type = 'expense', fromManual = false){
    ${node.disabled || node.ambiguous ? `<small>${reason}</small>` : ''}
    ${sortable ? `<div class="cat-moves" hidden><button aria-label="上移${title}" data-step="-1">↑</button><button aria-label="下移${title}" data-step="1">↓</button></div>` : ''}
    ${node.parent || node.disabled || node.ambiguous ? '' : `<button data-category-child="${path}" aria-label="在${title}下新增子分类">＋子分类</button>`}
+   ${node.parent && node.custom && !node.locked && !node.disabled && !node.ambiguous && !node.children.length ? `<button data-category-move="${path}" aria-label="移动${title}">移动</button>` : ''}
    ${node.parent || node.disabled ? '' : `
     <button data-category-expand="${path}" aria-label="${open ? '收起' : '展开'}${title}" aria-expanded="${open}">${icon(open ? 'chevron-down' : 'chevron-right')}</button>`}</div>`;
  }
@@ -235,6 +236,10 @@ function openCategoryManager(type = 'expense', fromManual = false){
    list(path, 'categoryExpand');
   });
   root.querySelectorAll('[data-category-child]').forEach(button => button.onclick = () => create(directory.nodes.get(button.dataset.categoryChild)));
+  root.querySelectorAll('[data-category-move]').forEach(button => button.onclick = () => {
+   const targetNode = directory.nodes.get(button.dataset.categoryMove);
+   if (targetNode) changeTarget(targetNode, 'REPARENT', () => list(targetNode.path));
+  });
   root.querySelectorAll('[data-category-open]:enabled').forEach(button => button.onclick = () => details(directory.nodes.get(button.dataset.categoryOpen)));
   bindCategorySort(root, directory, sorting, list, (parent, names, path) => {
    categoryCall('saveCategoryOrder', type, parent, JSON.stringify(names));
@@ -253,7 +258,8 @@ function openCategoryManager(type = 'expense', fromManual = false){
    ${action('rename','修改名称')}${action('icon','修改图标')}</div>
    <div class="cat-card">${categorySortable(node) ? action('sort','同级排序') : ''}
    ${canMove && !parent ? action('demote','转为子分类') : ''}
-   ${canMove && parent ? action('promote','升为一级分类') + action('reparent','更换父级') : ''}
+   ${canMove && parent ? action('promote','升为一级分类') + action('reparent','移动 / 更换父级') : ''}
+   ${!custom && parent && !locked ? '<p class="cat-context cat-inline-hint">内置二级分类暂不支持移动结构，可使用「迁移账单」调整账单归属。</p>' : ''}
    ${action('bills','迁移账单')}${custom && !locked ? action('delete','删除分类', true) : ''}</div>`, back,
    '<button id="category-cancel">取消</button><button class="primary" id="save-category" disabled>保存</button>');
   const toggle = $('category-enabled');

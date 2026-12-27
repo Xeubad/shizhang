@@ -244,39 +244,43 @@ class AssistantController(private val app: LedgerApp) {
         var delivered = false
         var requests = 0
         var remoteUrl: String? = null
-        var approvedPrompt: String? = null
         val rawTransport = transport
+        fun authorizeRequest(url: String) {
+            if (!current() || url != remoteUrl) throw CancellationException("发送授权已经变化")
+            val shared = app.visionSettings
+            synchronized(shared) {
+                val svc = shared.config()
+                val config = settings.resolvedConfig(svc)
+                if (config.policyRevision != initial.policyRevision || !settings.allowsChat(config, svc) ||
+                    url != svc.baseUrl.trimEnd('/') + "/chat/completions") {
+                    throw CancellationException("发送授权已经变化")
+                }
+                check(++requests <= MAX_MODEL_REQUESTS) { "模型请求次数已达上限" }
+            }
+        }
         val scopedTransport = object : AssistantTransport {
             override suspend fun complete(url: String, apiKey: String, body: JSONObject): JSONObject {
                 currentCoroutineContext().ensureActive()
-                if (!current() || url != remoteUrl) throw CancellationException("发送授权已经变化")
-                val shared = app.visionSettings
-                synchronized(shared) {
-                    val svc = shared.config()
-                    val config = settings.resolvedConfig(svc)
-                    if (config.policyRevision != initial.policyRevision || !settings.allowsChat(config, svc) ||
-                        url != svc.baseUrl.trimEnd('/') + "/chat/completions") {
-                        throw CancellationException("发送授权已经变化")
-                    }
-                    check(++requests <= 2) { "模型请求次数已达上限" }
-                }
+                authorizeRequest(url)
                 return rawTransport.complete(url, apiKey, body).also { response ->
-                    val messages = body.optJSONArray("messages")
-                    val message = messages?.optJSONObject(messages.length() - 1)
-                    val content = message?.opt("content") as? String
-                    val sentText = if (content == approvedPrompt) content else content?.let { value ->
-                        runCatching { JSONObject(value).opt("question") as? String }.getOrNull()
-                    }
-                    if (sentText != null && sentText == approvedPrompt && message?.opt("role") == "user" &&
-                        response.isNull("error") && response.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message") != null) {
+                    if (response.isNull("error") && response.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message") != null) {
                         delivered = true
                     }
-                    extractUsage(body.getString("model"), body, response)
                 }
             }
+
+            override fun stream(url: String, apiKey: String, body: JSONObject): kotlinx.coroutines.flow.Flow<JSONObject> =
+                kotlinx.coroutines.flow.flow {
+                    currentCoroutineContext().ensureActive()
+                    authorizeRequest(url)
+                    rawTransport.stream(url, apiKey, body).collect { chunk ->
+                        if (chunk.isNull("error")) delivered = true
+                        emit(chunk)
+                    }
+                }
         }
         fun access(): HarnessModel? {
-            if (!current() || initial.localOnly || initial.chatConsent.not() || hasChoice || hasReport || accepted != null) return null
+            if (!current() || initial.localOnly || initial.chatConsent.not()) return null
             val shared = app.visionSettings
             return synchronized(shared) {
                 val service = shared.config()
@@ -288,21 +292,56 @@ class AssistantController(private val app: LedgerApp) {
                 destination = id
                 remoteUrl = service.baseUrl.trimEnd('/') + "/chat/completions"
                 val history = deliveredHistory(session, id)
-                approvedPrompt = replayQuestions(history, text)
                 HarnessModel(AssistantModelAccess(service.baseUrl, key, config.model, config.summaryConsent), history)
             }
         }
         job = app.scope.launch(start = CoroutineStart.LAZY) {
             val task = try {
-                if (access() == null) {
-                    HarnessTurn(AssistantResult("failed", error = "请先在「我的 → AI 中心」配置模型并开启账本助手授权后再提问。"))
+                val zone = java.time.ZoneId.systemDefault()
+                val today = java.time.LocalDate.now(zone)
+                val turnQuery = AssistantQueryService(app.store, zone) { today }.apply { budgetSnapshot = app.monthlyBudget::snapshot }
+                if (followUp != null) {
+                    // 洞察卡片内「只看这个分类 / 排除这项再算」为确定性本地按钮，直接本机重算。
+                    val localData = kotlinx.coroutines.runInterruptible { followUp.run(turnQuery) }
+                    val card = localData.optJSONObject("card")
+                    val status = localData.optString("status", "unavailable")
+                    val carry = card?.optJSONObject("detail")?.optJSONObject("carry")?.put("primaryTool", "ledger_insight")
+                    val explanation = card?.optString("explanation").orEmpty()
+                        .ifBlank { localData.optString("message", "已按所选分类重新计算。") }
+                    HarnessTurn(AssistantResult(status, explanation), listOfNotNull(card), carry, source = "local")
                 } else {
-                    val zone = java.time.ZoneId.systemDefault()
-                    val today = java.time.LocalDate.now(zone)
-                    val turnQuery = AssistantQueryService(app.store, zone) { today }.apply { budgetSnapshot = app.monthlyBudget::snapshot }
-                    AssistantHarness(turnQuery, scopedTransport, ::access, ::current, ::report).run(
-                        text, previous, selection, followUp, accepted, taskMemory.accepts(text), reset, choicePlan, balanceName,
-                    )
+                    val modelAccess = access()
+                    if (modelAccess == null) {
+                        HarnessTurn(AssistantResult("failed", error = "请先在「我的 → AI 中心」配置模型并开启账本助手授权后再提问。"))
+                    } else {
+                        val redactor = AssistantPrivacyRedactor()
+                        val cards = mutableListOf<JSONObject>()
+                        var carry: JSONObject? = null
+                        var choice: JSONObject? = null
+                        val conversation = deliveredConversation(session, destination.orEmpty(), redactor)
+                        val runtime = AssistantRuntime(turnQuery, scopedTransport) { modelName, usage ->
+                            app.tokenUsage.record(net.ankio.ledger.ocr.AiTokenUsageStore.FEATURE_ASSISTANT, modelName, usage)
+                        }
+                        val result = runtime.run(
+                            baseUrl = modelAccess.access.baseUrl,
+                            apiKey = modelAccess.access.apiKey,
+                            model = modelAccess.access.model,
+                            question = text,
+                            history = modelAccess.history,
+                            previous = if (reset) null else previous,
+                            selection = selection,
+                            onCard = { cards += it },
+                            onCarry = { carry = it },
+                            onChoice = { choice = it },
+                            onProgress = ::report,
+                            isCurrent = ::current,
+                            allowDataTools = modelAccess.access.canSendSummary,
+                            today = today,
+                            conversationHistory = conversation,
+                            redactor = redactor,
+                        )
+                        HarnessTurn(result, cards, carry, choice, source = "model", resetScope = reset)
+                    }
                 }
             } catch (_: CancellationException) {
                 synchronized(this@AssistantController) { if (requestNumber == number) cancel() }
@@ -419,6 +458,7 @@ class AssistantController(private val app: LedgerApp) {
 
     private companion object {
         const val MAX_QUESTION = 500
+        const val MAX_MODEL_REQUESTS = 16
         val supportedInput = setOf("sessionId", "question", "policyRevision", "sessionRevision", "choiceIndex", "insightSelection", "retryIndex")
     }
 }

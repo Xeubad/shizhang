@@ -20,10 +20,19 @@ object PaymentPageDetector {
     )
     private val transactionLabels = listOf("交易单号", "转账单号", "支付宝交易号", "交易号", "订单编号", "订单号")
     private val actualAmountLabels = listOf("实付款", "实付金额", "实际付款", "实际支付", "支付金额", "付款金额", "转账金额", "收款金额")
-    private val promotionLabels = listOf("领取", "领券", "优惠券", "代金券", "抵扣券", "红包", "积分", "返现", "立减", "补贴", "优惠金额")
+    private val promotionLabels = listOf(
+        "领取", "领券", "优惠券", "代金券", "抵扣券", "红包", "积分", "返现", "立减", "补贴", "优惠金额",
+        "已优惠", "优惠", "立省", "消费金", "免费领", "免费得", "满减", "随机减", "免单", "最高得", "最多省",
+        "原价", "零钱余额", "零钱通", "金币", "微信豆", "储值", "返利", "抵扣", "立返", "减免", "折扣",
+    )
+    private val promotionalValueLabels = setOf(
+        "优惠", "已优惠", "优惠金额", "立减", "立省", "抵扣", "减免", "折扣", "原价", "订单金额", "零钱余额", "余额",
+    )
+    private val promotionAmountPattern = Regex("满[0-9]+(?:\\.[0-9]{1,2})?减[0-9]+|省[¥￥]?[0-9]+")
     private val idPattern = Regex("[0-9A-Za-z]{16,64}")
-    private val bareAmount = Regex("[+\\-−]?[0-9]{1,9}\\.[0-9]{2}")
-    private val currencyAmount = Regex("[¥][+\\-−]?([0-9]{1,9}(?:\\.[0-9]{1,2})?)|([0-9]{1,9}(?:\\.[0-9]{1,2})?)元")
+    private val bareAmount = Regex("[+\\-−]?((?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]{1,9})\\.[0-9]{2})")
+    private val bareNumber = Regex("[+\\-−]?((?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]{1,9})(?:\\.[0-9]{1,2})?)")
+    private val currencyAmount = Regex("[¥][+\\-−]?((?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]{1,9})(?:\\.[0-9]{1,2})?)|((?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]{1,9})(?:\\.[0-9]{1,2})?)元")
 
     private val historyActivity = Regex("detail|orderinfo|billhistory|transactionrecord",RegexOption.IGNORE_CASE)
     private val whitespace = Regex("\\s+")
@@ -33,7 +42,7 @@ object PaymentPageDetector {
 
     fun eligibleActivity(packageName: String, activity: String): Boolean = when (packageName) {
         PaymentApps.WECHAT -> activity in setOf(WECHAT_FRAMEWORK_RESULT,WECHAT_LITE_RESULT,WECHAT_LITE_OPAQUE_RESULT) || activity.startsWith("com.tencent.mm.plugin.") &&
-            listOf(".wallet.", ".wallet_core.", ".remittance.", ".wxpay.", ".webview.ui.tools.").any(activity::contains)
+            listOf(".wallet.", ".wallet_core.", ".remittance.", ".wxpay.", ".offline.", ".collect.", ".mall.", ".honey_pay.", ".aa.", ".order.", ".webview.ui.tools.").any(activity::contains)
         PaymentApps.ALIPAY -> activity.startsWith("com.alipay.") || activity.startsWith("${PaymentApps.ALIPAY}.")
         // An SDK result may be in a merchant activity. Content validation below is stricter.
         PaymentApps.TAOBAO -> activity.startsWith("com.taobao.") || activity.startsWith("com.alibaba.") || activity.startsWith("com.alipay.")
@@ -64,15 +73,41 @@ object PaymentPageDetector {
         val actualAmounts = texts.flatMapIndexed { index, text ->
             actualAmountLabels.firstOrNull { text.startsWith(it) }?.let { label ->
                 val own = amounts(text.removePrefix(label).trimStart(':', '：'))
-                if (own.isNotEmpty()) own else amounts(texts.getOrNull(index + 1).orEmpty())
+                if (own.isNotEmpty()) own else amountsAt(texts, index + 1)
             }.orEmpty()
         }.distinct()
         // SDK result containers are shared by merchants. Their coupon/reward cards
         // are not additional payments; retain every nonpromotional amount so that
         // genuinely ambiguous totals still fail closed instead of choosing one.
-        val allAmounts = texts.filterNot { text ->
-            promotionLabels.any(text::contains) && actualAmountLabels.none(text::contains)
-        }.flatMap(::amounts).distinct()
+        val allAmounts = buildList {
+            var index = 0
+            while (index < texts.size) {
+                val text = texts[index]
+                if (isPromotionalText(text)) {
+                    // 仅当当前节点是明确的优惠/原价/余额短标签，且紧邻其后是纯金额节点时，才一并跳过该金额值。
+                    val bareLabel = text.trimEnd(':', '：')
+                    if (bareLabel in promotionalValueLabels && index + 1 < texts.size &&
+                        actualAmountLabels.none(texts[index + 1]::contains) &&
+                        isPureAmountNode(texts, index + 1)
+                    ) {
+                        index += if (texts[index + 1] == "¥" && index + 2 < texts.size) 3 else 2
+                        continue
+                    }
+                    index++
+                    continue
+                }
+                if (text == "¥" && index + 1 < texts.size) {
+                    val paired = bareNumber.matchEntire(texts[index + 1])?.groupValues?.get(1)?.let(Money::parseCents)
+                    if (paired != null) {
+                        add(paired)
+                        index += 2
+                        continue
+                    }
+                }
+                addAll(amounts(text))
+                index++
+            }
+        }.distinct()
         // An explicit paid total disambiguates original price/discount on a result screen.
         val selectedAmounts = if (actualAmounts.isNotEmpty()) actualAmounts else allAmounts
         if (selectedAmounts.size != 1 || selectedAmounts.single() <= 0) return null
@@ -87,9 +122,28 @@ object PaymentPageDetector {
         return match(page, texts, transaction, selectedAmounts.single(), visitId)
     }
 
-    private fun amounts(text: String): List<Long> = (if (bareAmount.matches(text)) {
-        listOf(text.trimStart('+', '-', '−'))
-    } else currencyAmount.findAll(text).map { it.groupValues[1].ifBlank { it.groupValues[2] } }.toList())
+    private fun isPromotionalText(text: String): Boolean =
+        (promotionLabels.any(text::contains) || promotionAmountPattern.containsMatchIn(text)) &&
+            actualAmountLabels.none(text::contains)
+
+    private fun isPureAmountNode(texts: List<String>, index: Int): Boolean {
+        val text = texts[index]
+        if (text == "¥" && index + 1 < texts.size && bareNumber.matches(texts[index + 1])) return true
+        return bareAmount.matches(text) || currencyAmount.matches(text)
+    }
+
+    private fun amountsAt(texts: List<String>, index: Int): List<Long> {
+        val text = texts.getOrNull(index) ?: return emptyList()
+        if (text == "¥") {
+            val next = texts.getOrNull(index + 1) ?: return emptyList()
+            return listOfNotNull(bareNumber.matchEntire(next)?.groupValues?.get(1)?.let(Money::parseCents))
+        }
+        return amounts(text)
+    }
+
+    private fun amounts(text: String): List<Long> = (bareAmount.matchEntire(text)?.let {
+        listOf(it.groupValues[1])
+    } ?: currencyAmount.findAll(text).map { it.groupValues[1].ifBlank { it.groupValues[2] } }.toList())
         .mapNotNull(Money::parseCents)
 
     private fun transactionId(texts: List<String>): String? = texts.firstNotNullOfOrNull { text ->

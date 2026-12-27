@@ -25,8 +25,29 @@ internal fun replayQuestions(history: List<Pair<String, String>>, question: Stri
     return if (lines.isEmpty()) question else lines.joinToString("", heading, suffix)
 }
 
+/** 保留近期多轮「用户问句 + 脱敏后的小拾回答摘要」，供模型理解追问与分析上下文。 */
+internal fun replayConversation(history: List<Pair<String, String>>, question: String): String {
+    val heading = "最近对话上下文（供理解追问）：\n"
+    val suffix = "本轮问题：$question"
+    val blocks = ArrayDeque<String>()
+    var remaining = MAX_REPLAY_CHARS - heading.length - suffix.length
+    for ((q, answer) in history.takeLast(MAX_HISTORY_TURNS).asReversed()) {
+        val block = buildString {
+            append("- 用户：").append(q).append('\n')
+            if (answer.isNotBlank()) append("  小拾：").append(answer.replace('\n', ' ')).append('\n')
+        }
+        if (block.length > remaining) break
+        remaining -= block.length
+        blocks.addFirst(block)
+    }
+    return if (blocks.isEmpty()) question else blocks.joinToString("", heading, suffix)
+}
+
 /** One per run. The ledger revision, carry and local choice are fixed for the lifetime of this cache. */
-internal class AssistantRunGuard {
+internal class AssistantRunGuard(
+    private val maxModelRequests: Int = 16,
+    private val maxToolCalls: Int = 15,
+) {
     private data class Request(val name: String, val args: Map<String, Any?>)
     private val lock = Mutex()
     private val results = mutableMapOf<Request, Any>()
@@ -34,14 +55,11 @@ internal class AssistantRunGuard {
     private var requests = 0
     private var tools = 0
     private var consecutiveHits = 0
-    private var invalid = 0
-    private var failedScope: Map<String, Any?>? = null
-    private var lostArguments = false
     @Volatile var stopReason: String? = null
         private set
 
     @Synchronized fun beforeModelRequest(): Boolean {
-        if (requests >= 20) stopReason = "本轮模型请求已达上限"
+        if (requests >= maxModelRequests) stopReason = "本轮模型请求已达上限"
         if (stopReason != null) return false
         requests++
         return true
@@ -52,7 +70,7 @@ internal class AssistantRunGuard {
         currentCoroutineContext().ensureActive()
         val blocked = mapOf("status" to "unavailable")
         if (stopReason != null) return@withLock blocked
-        if (++tools > 20) {
+        if (++tools > maxToolCalls) {
             stopReason = "本轮查询步骤已达上限"
             return@withLock blocked
         }
@@ -64,15 +82,6 @@ internal class AssistantRunGuard {
                 else -> v
             }
         })
-        // 修正前必须核对原口径，不能通过复用本轮其他查询的缓存绕过。
-        val dropsFilter = failedScope?.any { (k, value) ->
-            key.args[k] != value && !(k == "category" && key.args["keyword"] == value)
-        } == true
-        if (dropsFilter || (failedScope != null && args["reset"] == true) ||
-            (lostArguments && key.args.keys.none { it in FILTERS })) {
-            stopReason = "未放宽原查询条件，请确认范围后重试"
-            return@withLock blocked
-        }
         results[key]?.let { cached ->
             if (++consecutiveHits >= 2) stopReason = "已停止重复查询"
             return@withLock cached
@@ -81,24 +90,10 @@ internal class AssistantRunGuard {
         currentCoroutineContext().ensureActive()
         results[key] = result
         consecutiveHits = 0
-        when ((result as? Map<*, *>)?.get("status")) {
-            "invalid_filter", "no_match" -> {
-                failedScope = key.args.filterKeys { it in FILTERS }
-                lostArguments = key.args["_invalid"] == true
-                if (++invalid >= 2) stopReason = "请确认查询条件后重试"
-            }
-            "ok" -> {
-                failedScope = null
-                lostArguments = false
-            }
-            "needs_clarification" -> stopReason = "请选择要查询的对象"
+        if ((result as? Map<*, *>)?.get("status") == "needs_clarification") {
+            stopReason = "请选择要查询的对象"
         }
         result
-    }
-
-    private companion object {
-        val FILTERS = setOf("from", "through", "period", "months", "days", "direction", "merchant", "category",
-            "keyword", "account", "tags", "exclude", "amountMin", "amountMax", "reimbursement", "state")
     }
 }
 

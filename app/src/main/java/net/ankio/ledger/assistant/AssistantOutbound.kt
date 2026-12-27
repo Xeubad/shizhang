@@ -134,81 +134,231 @@ object AssistantOutbound {
         }
     }
 
-    /** 每个工具调用单独回一条 tool 消息；出站前重建载荷，不直接序列化 ADK 的响应。 */
+    /** 每个工具调用单独回一条 tool 消息；仅透出工具层已脱敏的白名单字段。 */
     private fun toolMessage(result: com.google.adk.kt.types.FunctionResponse): JSONObject {
-        val card = (result.response["summary"] as? Map<*, *>)?.let { JSONObject(it) }
-        val payload = toolPayload(
-            result.name, result.response["status"] as? String, card,
-        )
+        val allowedTop = setOf("status", "message", "summary", "rows", "accounts", "count", "hasMore", "from", "through")
+        val sanitized = linkedMapOf<String, Any>()
+        val status = (result.response["status"] as? String)?.takeIf { it in toolStatuses } ?: "unavailable"
+        sanitized["status"] = status
+        for (key in allowedTop) {
+            if (key == "status") continue
+            val value = result.response[key] ?: continue
+            sanitized[key] = value
+        }
         return JSONObject().put("role", "tool").put("tool_call_id", requireCallId(result.id))
-            .put("content", JSONObject(payload).toString())
+            .put("content", toJsonValue(sanitized).toString())
     }
 
-    /** 仅允许各工具对应的统计字段。分组按原顺序匿名发送，名称及筛选条件留在手机。 */
-    internal fun toolPayload(tool: String, status: String?, card: JSONObject?): Map<String, Any> {
-        val safeStatus = status?.takeIf { it in toolStatuses } ?: "unavailable"
-        val payload = mutableMapOf<String, Any>("status" to safeStatus)
-        if (tool == "ledger_insight") {
-            // 保留类型封套，ADK 重建请求时仍须检查分析类型，不能直接信任一份报告。
-            if (safeStatus != "ok" || card?.opt("kind") != "insight") return payload
-            val insight = card.opt("insightKind") as? String ?: return payload
-            if (insight != "attribution" && insight != "frequency") return payload
-            val summary = toolPayload("ledger_compare", "ok", card.optJSONObject("summary"))["summary"] ?: return payload
-            payload["summary"] = mapOf("kind" to "insight", "insightKind" to insight, "summary" to summary)
-            return payload
+    private fun toJsonValue(value: Any?): Any = when (value) {
+        null -> JSONObject.NULL
+        is Map<*, *> -> JSONObject().apply {
+            value.forEach { (k, v) -> if (k is String) put(k, toJsonValue(v)) }
         }
-        // 本地错误可能包含澄清时选中的商户、账户或继承的条件。
+        is Collection<*> -> JSONArray().apply {
+            value.forEach { put(toJsonValue(it)) }
+        }
+        is JSONObject, is JSONArray, is String, is Number, is Boolean -> value
+        else -> value.toString()
+    }
+
+    private fun yuan(cents: Long): String = java.math.BigDecimal.valueOf(cents, 2).toPlainString()
+
+    /** 构造给大模型阅读的财务工具结果：保留财务事实与分类/商用商户名，自动脱敏真人姓名与敏感号段。 */
+    internal fun toolPayload(
+        tool: String,
+        status: String?,
+        card: JSONObject?,
+        redactor: AssistantPrivacyRedactor = AssistantPrivacyRedactor(),
+    ): Map<String, Any> {
+        val safeStatus = status?.takeIf { it in toolStatuses } ?: "unavailable"
+        val payload = linkedMapOf<String, Any>("status" to safeStatus)
         when (safeStatus) {
-            "invalid_filter" -> payload["message"] = "查询条件无效，请检查条件或改用用户原话中的关键词"
-            "no_match" -> payload["message"] = "没有符合条件的账单"
+            "invalid_filter" -> payload["message"] = "查询条件无效，请调整日期、分类或改用 keyword 搜索"
+            "no_match" -> payload["message"] = "当前筛选条件下没有匹配账单，可尝试更换时间范围、改用 keyword 或先查分类排行"
+            "needs_clarification" -> payload["message"] = "存在多个候选匹配，已请用户在页面选择确认"
             "unavailable" -> payload["message"] = "本地查询暂不可用"
         }
         if (safeStatus != "ok" || card == null) return payload
         val kind = card.opt("kind") as? String ?: return payload
-        val expected = when (tool) {
-            "ledger_summary" -> setOf("summary")
-            "ledger_breakdown" -> setOf("breakdown")
-            "ledger_compare" -> setOf("compare", "report")
-            "ledger_trend" -> setOf("trend")
-            else -> return payload
-        }
-        if (kind !in expected) return payload
-        val summary = buildMap<String, Any> {
-            put("kind", kind)
-            putAll(dates(card, "from", "through"))
-            putEnum(card, "direction", "INCOME", "EXPENSE")
-            when (kind) {
-                "summary" -> {
-                    putEnum(card, "metric", "amount", "count", "both")
-                    card.optJSONObject("totals")?.let {
-                        put("totals", numbers(it, "income", "expense", "balance", "incomeCount", "expenseCount"))
+        when (tool) {
+            "ledger_summary" -> if (kind == "summary") {
+                val summary = linkedMapOf<String, Any>("kind" to "summary")
+                summary.putAll(dates(card, "from", "through"))
+                summary.putEnum(card, "direction", "INCOME", "EXPENSE")
+                summary.putEnum(card, "metric", "amount", "count", "both")
+                card.optJSONObject("totals")?.let { t ->
+                    val inc = t.optLong("income", 0L)
+                    val exp = t.optLong("expense", 0L)
+                    val bal = t.optLong("balance", inc - exp)
+                    summary["totals"] = linkedMapOf<String, Any>(
+                        "incomeYuan" to yuan(inc),
+                        "expenseYuan" to yuan(exp),
+                        "balanceYuan" to yuan(bal),
+                        "income" to inc,
+                        "expense" to exp,
+                        "balance" to bal,
+                        "incomeCount" to t.optInt("incomeCount", 0),
+                        "expenseCount" to t.optInt("expenseCount", 0),
+                    )
+                }
+                payload["summary"] = summary
+            }
+            "ledger_breakdown" -> if (kind == "breakdown") {
+                val groupBy = card.optString("groupBy", "category")
+                val summary = linkedMapOf<String, Any>("kind" to "breakdown")
+                summary.putAll(dates(card, "from", "through"))
+                summary.putEnum(card, "direction", "INCOME", "EXPENSE")
+                summary.putEnum(card, "groupBy", "merchant", "category")
+                summary["rows"] = items(card, "rows", 10) { row ->
+                    val rawName = row.optString("name", "")
+                    val safeName = if (groupBy == "merchant") redactor.redactMerchant(rawName) else rawName
+                    val amount = row.optLong("amount", 0L)
+                    linkedMapOf<String, Any>(
+                        "name" to safeName.ifBlank { "其他" },
+                        "amountYuan" to yuan(amount),
+                        "amount" to amount,
+                        "count" to row.optInt("count", 0),
+                    )
+                }
+                payload["summary"] = summary
+            }
+            "ledger_compare" -> if (kind == "compare" || kind == "report") {
+                val summary = linkedMapOf<String, Any>("kind" to kind)
+                summary.putAll(dates(card, "from", "through"))
+                summary.putEnum(card, "direction", "INCOME", "EXPENSE")
+                summary.putAll(numbers(card, "current", "base", "delta", "ratio"))
+                summary.putEnum(card, "trend", "higher", "lower", "flat")
+                val isCount = kind == "compare" && card.optString("metric") == "count"
+                if (!isCount) {
+                    if (card.has("current")) summary["currentYuan"] = yuan(card.optLong("current", 0L))
+                    if (card.has("base") && !card.isNull("base")) summary["baseYuan"] = yuan(card.optLong("base", 0L))
+                    if (card.has("delta") && !card.isNull("delta")) summary["deltaYuan"] = yuan(card.optLong("delta", 0L))
+                }
+                if (kind == "compare") {
+                    summary.putEnum(card, "metric", "amount", "count")
+                    summary.putAll(dates(card, "baseFrom", "baseThrough"))
+                } else {
+                    summary.putAll(numbers(card, "count", "previousDelta"))
+                    if (card.has("previousDelta") && !card.isNull("previousDelta")) {
+                        summary["previousDeltaYuan"] = yuan(card.optLong("previousDelta", 0L))
+                    }
+                    summary["basePeriods"] = items(card, "basePeriods", 3) { dates(it, "from", "through") }
+                    summary["rows"] = items(card, "rows", 5) { row ->
+                        val amount = row.optLong("amount", 0L)
+                        val delta = row.optLong("delta", 0L)
+                        linkedMapOf<String, Any>(
+                            "name" to row.optString("name", "其他"),
+                            "amountYuan" to yuan(amount),
+                            "amount" to amount,
+                            "count" to row.optInt("count", 0),
+                            "deltaYuan" to yuan(delta),
+                            "delta" to delta,
+                        )
                     }
                 }
-                "breakdown" -> {
-                    putEnum(card, "groupBy", "merchant", "category")
-                    put("rows", items(card, "rows", 10) { numbers(it, "amount", "count") })
-                }
-                "compare", "report" -> {
-                    putAll(numbers(card, "current", "base", "delta", "ratio"))
-                    putEnum(card, "trend", "higher", "lower", "flat")
-                    if (kind == "compare") {
-                        putEnum(card, "metric", "amount", "count")
-                        putAll(dates(card, "baseFrom", "baseThrough"))
-                    } else {
-                        putAll(numbers(card, "count", "previousDelta"))
-                        put("basePeriods", items(card, "basePeriods", 3) { dates(it, "from", "through") })
-                        put("rows", items(card, "rows", 3) { numbers(it, "amount", "count", "delta") })
+                payload["summary"] = summary
+            }
+            "ledger_trend" -> if (kind == "trend") {
+                val summary = linkedMapOf<String, Any>("kind" to "trend")
+                summary.putAll(dates(card, "from", "through"))
+                summary.putEnum(card, "direction", "INCOME", "EXPENSE")
+                summary.putEnum(card, "groupBy", "week", "month")
+                summary["series"] = items(card, "series", 36) { bucket ->
+                    val inc = bucket.optLong("income", 0L)
+                    val exp = bucket.optLong("expense", 0L)
+                    buildMap<String, Any> {
+                        bucket.optString("label").takeIf { it.isNotBlank() }?.let { put("label", it) }
+                        putAll(dates(bucket, "from", "through"))
+                        put("incomeYuan", yuan(inc))
+                        put("expenseYuan", yuan(exp))
+                        put("income", inc)
+                        put("expense", exp)
+                        put("incomeCount", bucket.optInt("incomeCount", 0))
+                        put("expenseCount", bucket.optInt("expenseCount", 0))
                     }
                 }
-                "trend" -> {
-                    putEnum(card, "groupBy", "week", "month")
-                    put("series", items(card, "series", 200) {
-                        dates(it, "from", "through") + numbers(it, "income", "expense", "incomeCount", "expenseCount")
-                    })
+                payload["summary"] = summary
+            }
+            "ledger_list" -> if (kind == "list") {
+                val zone = java.time.ZoneId.systemDefault()
+                payload.putAll(dates(card, "from", "through"))
+                payload["hasMore"] = card.optBoolean("hasMore", false)
+                val rows = items(card, "rows", 20) { row ->
+                    val at = row.optLong("occurredAt", 0L)
+                    val dateStr = if (at > 0L) java.time.Instant.ofEpochMilli(at).atZone(zone).toLocalDate().toString() else ""
+                    val amount = row.optLong("amount", 0L)
+                    val merchant = redactor.redactMerchant(row.optString("merchant", ""))
+                    val note = redactor.redactText(row.optString("note", ""), maxLength = 60)
+                    buildMap<String, Any> {
+                        if (dateStr.isNotEmpty()) put("date", dateStr)
+                        put("direction", row.optString("direction", "EXPENSE"))
+                        put("category", row.optString("category", "").ifBlank { "其他" })
+                        if (merchant.isNotEmpty()) put("merchant", merchant)
+                        put("amountYuan", yuan(amount))
+                        put("amount", amount)
+                        if (note.isNotEmpty()) put("note", note)
+                        row.optString("state").takeIf { it.isNotBlank() && it != "POSTED" }?.let { put("state", it) }
+                    }
                 }
+                payload["count"] = rows.size
+                payload["rows"] = rows
+            }
+            "ledger_insight" -> if (kind == "insight") {
+                val insightKind = card.optString("insightKind", "")
+                val summary = linkedMapOf<String, Any>(
+                    "kind" to "insight",
+                    "insightKind" to insightKind,
+                    "title" to card.optString("title", ""),
+                )
+                summary.putAll(dates(card, "from", "through"))
+                val explanation = redactor.redactText(card.optString("explanation", ""))
+                if (explanation.isNotEmpty()) summary["explanation"] = explanation
+                card.optJSONObject("summary")?.let { sub ->
+                    toolPayload("ledger_compare", "ok", sub, redactor)["summary"]?.let { summary["summary"] = it }
+                }
+                val sections = items(card, "sections", 6) { section ->
+                    val sectionRows = items(section, "rows", 10) { row ->
+                        buildMap<String, Any> {
+                            put("label", redactor.redactText(row.optString("label", "")))
+                            row.optString("value").takeIf { it.isNotBlank() }?.let { put("value", redactor.redactText(it)) }
+                            if (row.has("delta") && !row.isNull("delta")) {
+                                val delta = row.optLong("delta", 0L)
+                                put("deltaYuan", yuan(delta))
+                                put("delta", delta)
+                            }
+                            row.optString("category").takeIf { it.isNotBlank() }?.let { put("category", it) }
+                        }
+                    }
+                    buildMap<String, Any> {
+                        section.optString("title").takeIf { it.isNotBlank() }?.let { put("title", it) }
+                        put("rows", sectionRows)
+                    }
+                }
+                if (sections.isNotEmpty()) summary["sections"] = sections
+                payload["summary"] = summary
+            }
+            "ledger_accounts" -> if (kind == "accounts") {
+                val totalAssets = card.optLong("totalAssets", 0L)
+                val totalLiabilities = card.optLong("totalLiabilities", 0L)
+                val netWorth = card.optLong("netWorth", totalAssets - totalLiabilities)
+                val summary = linkedMapOf<String, Any>(
+                    "kind" to "accounts",
+                    "totalAssetsYuan" to yuan(totalAssets),
+                    "totalLiabilitiesYuan" to yuan(totalLiabilities),
+                    "netWorthYuan" to yuan(netWorth),
+                    "accounts" to items(card, "accounts", 30) { acc ->
+                        val amount = acc.optLong("amountCents", 0L)
+                        linkedMapOf<String, Any>(
+                            "name" to redactor.redactAccount(acc.optString("name", "")).ifBlank { "未命名账户" },
+                            "type" to acc.optString("type", "ASSET"),
+                            "balanceYuan" to yuan(amount),
+                            "includedInAssets" to acc.optBoolean("includedInAssets", true),
+                        )
+                    },
+                )
+                payload["summary"] = summary
             }
         }
-        payload["summary"] = summary
         return payload
     }
 

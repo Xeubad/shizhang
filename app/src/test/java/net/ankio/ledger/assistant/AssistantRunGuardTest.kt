@@ -22,7 +22,7 @@ class AssistantRunGuardTest {
 
     @Test fun realAttemptsAreBoundedIncludingFallback() {
         val guard = AssistantRunGuard()
-        repeat(20) { assertTrue(guard.beforeModelRequest()) }
+        repeat(16) { assertTrue(guard.beforeModelRequest()) }
         assertFalse(guard.beforeModelRequest())
     }
 
@@ -43,22 +43,26 @@ class AssistantRunGuardTest {
     @Test fun filtersAndLimitsArePartOfTheKeyAndToolBudgetCountsAttempts() = runBlocking {
         var calls = 0
         val guard = AssistantRunGuard()
-        repeat(21) { i ->
+        repeat(16) { i ->
             guard.execute("ledger_list", mapOf("limit" to (i / 2 + 1), "reset" to (i % 2 == 0))) {
                 calls++; mapOf("status" to "ok")
             }
         }
-        assertEquals(20, calls)
+        assertEquals(15, calls)
         assertFalse(guard.beforeModelRequest())
     }
 
-    @Test fun retryCannotDropAnExplicitFilterOrTurnBrokenArgumentsIntoDefaults() = runBlocking {
-        for (args in listOf(mapOf("merchant" to "合成商户"), mapOf("_invalid" to true))) {
-            val guard = AssistantRunGuard()
-            guard.execute("ledger_summary", args) { mapOf("status" to "invalid_filter") }
-            guard.execute("ledger_summary", emptyMap()) { error("must not query a wider range") }
-            assertFalse(guard.beforeModelRequest())
+    @Test fun autonomousAgentCanExploreAlternativeQueriesAfterNoMatch() = runBlocking {
+        val guard = AssistantRunGuard()
+        val first = guard.execute("ledger_summary", mapOf("category" to "外卖", "period" to "this_month")) {
+            mapOf("status" to "no_match")
         }
+        assertEquals(mapOf("status" to "no_match"), first)
+        val second = guard.execute("ledger_breakdown", mapOf("groupBy" to "category", "period" to "this_month")) {
+            mapOf("status" to "ok")
+        }
+        assertEquals(mapOf("status" to "ok"), second)
+        assertTrue(guard.beforeModelRequest())
     }
 
     @Test fun oneKeywordCorrectionCanPreserveTheOriginalScope() = runBlocking {

@@ -84,6 +84,7 @@ class AssistantQueryService(
             "ledger_compare" -> compare(arguments, previous, selection)
             "ledger_trend" -> trend(arguments, previous, selection)
             "ledger_list" -> list(arguments, previous, selection)
+            "ledger_accounts" -> accounts(arguments)
             "ledger_insight" -> {
                 insights.validate(arguments, ARG_KEYS)
                 val filter = filters(arguments, previous, selection)
@@ -587,6 +588,35 @@ class AssistantQueryService(
             0 -> throw IllegalArgumentException("没有找到商户「$term」")
             else -> throw AssistantChoiceException("merchant", term, hits.take(8))
         }
+    }
+
+    internal fun accounts(args: JSONObject): JSONObject = queryResult {
+        val term = args.optString("account").trim()
+        val list = if (term.isNotEmpty()) listOf(matchAccount(term)) else store.accounts()
+        if (list.isEmpty()) {
+            return@queryResult status("no_match").put("message", "当前还没有添加任何资产或负债账户")
+        }
+        val totalAssets = list.filter { it.includedInAssets && it.type == AccountType.ASSET }.sumOf { it.amountCents }
+        val totalLiabilities = list.filter { it.includedInAssets && it.type == AccountType.LIABILITY }.sumOf { it.amountCents }
+        val netWorth = totalAssets - totalLiabilities
+        val rows = JSONArray()
+        for (a in list) {
+            rows.put(
+                JSONObject()
+                    .put("name", a.name)
+                    .put("type", a.type.name)
+                    .put("kind", a.kind)
+                    .put("amountCents", a.amountCents)
+                    .put("includedInAssets", a.includedInAssets),
+            )
+        }
+        val card = JSONObject()
+            .put("kind", "accounts")
+            .put("totalAssets", totalAssets)
+            .put("totalLiabilities", totalLiabilities)
+            .put("netWorth", netWorth)
+            .put("accounts", rows)
+        status("ok").put("card", card)
     }
 
     internal fun accountBalance(name: String): JSONObject = queryResult {

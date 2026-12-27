@@ -354,7 +354,7 @@ function drawAssistantInAiCenter(resetForm){
  const toggle=$('asst-enabled'),chat=$('asst-chat-consent'),summary=$('asst-summary-consent'),disclosure=$('asst-disclosure'),resultEl=$('asst-test-result');
  if(disclosure){
   const historyLimit=Number.isInteger(asst?.historyLimit)?asst.historyLimit:6;
-  disclosure.textContent=`需要模型协助时，按下方授权发送本轮问题原文，并在最近 ${historyLimit} 个已完成的对话轮次内，仅回放已向同一服务发送过的问句与状态。统计摘要仅含日期、金额、笔数、收支方向和匿名分组；商户、分类名称、备注、账户、标签、截图与逐笔记录留在本机。`;
+  disclosure.textContent=`开启账本数据授权后，模型可根据你的问题自主调用只读查账工具（汇总、排行、对比、趋势、明细、分析与账户余额），发送财务数字、分类、商用商户名与最近 ${historyLimit} 轮对话上下文用于综合分析；真人姓名/个人转账对象以及手机号、身份证号、银行卡号、邮箱与长订单号会在本机自动脱敏。`;
  }
  if(resetForm&&toggle&&chat&&summary){
   toggle.setAttribute('aria-checked',String(asst?!!asst.assistantEnabled:true));

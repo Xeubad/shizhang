@@ -155,20 +155,16 @@ class AssistantRuntime(
         onChoice: (JSONObject) -> Unit = {},
         onProgress: (AssistantProgress) -> Unit = {},
         isCurrent: () -> Boolean = { true },
+        allowDataTools: Boolean = true,
+        today: java.time.LocalDate = java.time.LocalDate.now(),
+        conversationHistory: List<Pair<String, String>>? = null,
+        redactor: AssistantPrivacyRedactor = AssistantPrivacyRedactor(),
     ): AssistantResult {
-        if (selection == null && AssistantConversation.isChat(question, hasScope = previous != null)) {
-            return chat(baseUrl, apiKey, model, question, history, isCurrent)
-        }
         val guard = AssistantRunGuard()
         val progress = AssistantProgressTracker(onProgress)
         val cards = mutableListOf<JSONObject>()
-        var insufficient = false
         var lastFailure: AssistantResult? = null
-        var missingComparison = false
         var emptySummary: JSONObject? = null
-        var localList: String? = null
-        var listCarry: JSONObject? = null
-        val contentOnly = isContentQuestion(question)
         fun checkCurrent() {
             if (!isCurrent()) throw CancellationException("查询范围或授权已变化")
         }
@@ -176,29 +172,20 @@ class AssistantRuntime(
             selected.forEach(onCard)
             selected.firstOrNull()?.optJSONObject("detail")?.optJSONObject("carry")?.let(onCarry)
         }
-        val tools = AssistantTools.all(
+        val tools = if (!allowDataTools) emptyList() else AssistantTools.all(
             queryService, previous,
-            onCard = { card ->
-                val kind = card.getString("kind")
-                if (kind == "insight" || !contentOnly) {
-                    cards += card
-                }
-            },
+            onCard = { card -> cards += card },
+            onCarry = onCarry,
             selection = selection,
             onChoice = onChoice,
-            onResult = { name, result ->
+            onResult = { _, result ->
                 val status = result.getString("status")
-                insufficient = result.optJSONObject("card")?.has("reason") == true
                 if (status != "ok") {
                     emptySummary = result.optJSONObject("emptySummary")
-                    if (name == "ledger_compare" && status == "no_match") missingComparison = true
                     lastFailure = AssistantResult(status, explanation = result.optString("message"))
-                } else if (name == "ledger_list") {
-                    val card = result.getJSONObject("card")
-                    localList = listAnswer(card, contentOnly)
-                    listCarry = card.optJSONObject("detail")?.optJSONObject("carry")
                 }
             },
+            redactor = redactor,
         ).map { tool ->
             object : com.google.adk.kt.tools.FunctionTool(tool.name, tool.description) {
                 override fun declaration() = tool.declaration()
@@ -207,13 +194,13 @@ class AssistantRuntime(
                         checkCurrent()
                         val stage = when (tool.name) {
                             "ledger_compare", "ledger_trend" -> "comparing"
-                            "ledger_insight" -> if (args["kind"] in setOf("attribution", "frequency")) "comparing" else "checking"
+                            "ledger_insight", "ledger_accounts" -> "checking"
                             else -> "querying"
                         }
                         progress.start(stage)
                         val payload = tool.execute(ctx, args)
                         checkCurrent()
-                        progress.finish(stage, !insufficient && (payload as? Map<*, *>)?.get("status") == "ok")
+                        progress.finish(stage, (payload as? Map<*, *>)?.get("status") == "ok")
                         payload
                     }
             }
@@ -224,7 +211,7 @@ class AssistantRuntime(
                 if (!guard.beforeModelRequest()) throw AssistantRunStopped()
             }, onUsage = onUsage)
         val agent = LlmAgent.builder().name(AGENT_NAME).model(modelAdapter)
-            .instruction(AssistantPrompt.INSTRUCTION).tools(tools).build()
+            .instruction(AssistantPrompt.agentInstruction(today, allowDataTools)).tools(tools).build()
         val runner = InMemoryRunner(agent, APP_NAME)
         fun interrupted(message: String, code: String): AssistantResult {
             if (lastFailure?.status == "needs_clarification") return requireNotNull(lastFailure)
@@ -233,9 +220,15 @@ class AssistantRuntime(
             return AssistantResult("failed", error = "$hint$message", detail = code)
         }
         try {
+            progress.start("composing")
             val sessionId = UUID.randomUUID().toString()
             runner.sessionService.createSession(SessionKey(APP_NAME, USER_ID, sessionId))
-            val prompt = replayQuestions(history, question)
+            val safeQuestion = redactor.redactText(question)
+            val prompt = if (conversationHistory != null) {
+                replayConversation(conversationHistory, safeQuestion)
+            } else {
+                replayQuestions(history, safeQuestion)
+            }
             val events = withTimeout(TIMEOUT_MS) {
                 runner.runAsync(APP_NAME, USER_ID, sessionId,
                     Content(role = "user", parts = listOf(Part(text = prompt))), emptyMap(),
@@ -244,44 +237,29 @@ class AssistantRuntime(
             }
             currentCoroutineContext().ensureActive()
             checkCurrent()
+            if (lastFailure?.status == "needs_clarification") return requireNotNull(lastFailure)
             guard.stopReason?.let { return interrupted(it, "RunLimit") }
             if (events.any { !it.errorMessage.isNullOrBlank() }) return interrupted("解释没有返回，请重试", "EventError")
-            if (WRITE_REQUEST.containsMatchIn(question)) {
-                return AssistantResult("ok", "小拾只能查账，不能新增、修改或删除账单。" + localList.orEmpty())
-            }
-            if (cards.isEmpty() && localList == null) lastFailure?.let {
-                if (!contentOnly) emptySummary?.let { card -> onCard(card.put("localFallback", true)) }
-                return it
-            }
-            if (localList != null && cards.isEmpty()) {
-                listCarry?.let(onCarry)
-                return AssistantResult("ok", "小拾帮你翻了翻账本，" + requireNotNull(localList))
-            }
-            if (contentOnly && cards.isEmpty() && guard.hasResults) {
-                return AssistantResult("ok", "请按商户或分类重新询问账单明细。")
-            }
             val text = events.lastOrNull()?.content?.takeIf { content ->
                 content.role == "model" && content.parts.none { it.functionCall != null || it.functionResponse != null }
             }?.parts?.mapNotNull { it.text }?.joinToString("").orEmpty().trim()
             val explanation = CARD_MARKER.replace(text, "").trim()
-            if (explanation.isBlank() && cards.isEmpty()) return interrupted("模型没有给出文字回答，请重试", "EmptyAnswer")
-            val requested = CARD_MARKER.matchEntire(text.lineSequence().last().trim())?.groupValues?.get(1)
+            val requested = CARD_MARKER.matchEntire(text.lineSequence().lastOrNull()?.trim().orEmpty())?.groupValues?.get(1)
                 ?.split(',')?.map(String::trim)?.distinct().orEmpty()
             if (cards.isEmpty()) {
-                val safe = AssistantNumbers.withoutUnverifiedClaims(explanation)
-                return if (safe.isBlank()) AssistantResult("unavailable", "小拾暂时未查到能核对的记录。告诉我想看哪段时间的账单吧。")
-                else AssistantResult("ok", safe)
+                if (explanation.isNotBlank()) return AssistantResult("ok", explanation)
+                lastFailure?.let {
+                    emptySummary?.let { card -> onCard(card.put("localFallback", true)) }
+                    return it
+                }
+                return interrupted("模型没有给出文字回答，请重试", "EmptyAnswer")
             }
-            // 主报告始终可见。补充卡只选本轮实际查到的结果，模型指令不能隐藏核验依据。
             val insights = cards.filter { it.optString("kind") == "insight" }
             val requestedCards = requested.flatMap { kind -> cards.filter { it.optString("kind") == kind } }
             val chosen = (insights + requestedCards).distinct().ifEmpty { cards }.take(MAX_CARDS)
-            val answer = AssistantNumbers.financialReply(explanation, chosen, missingComparison && insights.isEmpty())
-            if (answer != explanation || requested.any { kind -> cards.none { it.optString("kind") == kind } }) {
-                chosen.forEach { it.put("localFallback", true) }
-            }
             emitCards(chosen)
-            return AssistantResult("ok", answer)
+            val finalAnswer = explanation.ifBlank { AssistantNumbers.financialReply("", chosen) }
+            return AssistantResult("ok", finalAnswer)
         } catch (error: Exception) {
             if (error is CancellationException && error !is TimeoutCancellationException) throw error
             guard.stopReason?.let { return interrupted(it, "RunLimit") }

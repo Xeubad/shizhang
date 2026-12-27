@@ -357,4 +357,17 @@ class LocalOcrBillParserTest {
             assertEquals(now,result.occurredAt)
         }
     }
+
+    @Test fun splitCurrencySymbolBesideIntegerHeaderAmountIsRecognized() {
+        val result = LocalOcrBillParser.parse(listOf(
+            line("支付成功", 360, 180, 220, 50),
+            line("楼下便利店", 330, 320, 280, 44),
+            line("¥", 340, 460, 44, 52),
+            line("18", 392, 452, 92, 68),
+            line("完成", 400, 1500, 120, 48),
+        ), 900, 1800, now, livePaymentAt = now, expenseOnly = true, origin = PaymentApps.WECHAT)!!
+        assertEquals(1800L, result.amountCents)
+        assertEquals("楼下便利店", result.merchant)
+        assertTrue(result.reason, result.reliable)
+    }
 }

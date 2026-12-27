@@ -85,7 +85,7 @@ class AssistantModel(
     }
 }
 
-/** 只读查账工具：本机保留完整结果，ADK 只拿到受控状态与统计汇总。 */
+/** 只读查账工具：本机保留完整交互卡片，向模型回传经真人姓名/PII 脱敏的财务数据。 */
 class LedgerTool(
     private val declaration: FunctionDeclaration,
     private val service: AssistantQueryService,
@@ -99,14 +99,17 @@ class LedgerTool(
     /** 条件有多个匹配时回传候选，由页面渲染澄清卡。 */
     private val onChoice: (JSONObject) -> Unit = {},
     private val onResult: (String, JSONObject) -> Unit,
+    internal val redactor: AssistantPrivacyRedactor = AssistantPrivacyRedactor(),
 ) : FunctionTool(name = declaration.name, description = declaration.description ?: "") {
 
     override fun declaration(): FunctionDeclaration = declaration
 
     override suspend fun execute(ctx: ToolContext, args: Map<String, Any?>): Any {
         val result = AssistantToolRegistry(service).execute(declaration.name, args, previous, selection)
-        // 只有统计、排行和对比出卡片；明细和内容类问题用文字回答，避免问「吃了什么」也弹统计卡。
-        if (declaration.name != "ledger_list") result.optJSONObject("card")?.let(onCard)
+        // 统计、排行、对比、趋势与洞察卡片回调给本机页面供用户点击下钻；明细与账户不占主统计卡位。
+        if (declaration.name != "ledger_list" && declaration.name != "ledger_accounts") {
+            result.optJSONObject("card")?.let(onCard)
+        }
         // 卡片可能被 UI 收起或不出，追问条件单独回传，不依赖卡片是否展示。
         result.optJSONObject("card")?.optJSONObject("detail")?.optJSONObject("carry")?.let(onCarry)
         // 歧义候选由应用事件通道交给页面，模型只负责复述，不自己选一个。
@@ -118,7 +121,7 @@ class LedgerTool(
         }
         onResult(declaration.name, result)
         return AssistantOutbound.toolPayload(
-            declaration.name, result.getString("status"), result.optJSONObject("card"),
+            declaration.name, result.getString("status"), result.optJSONObject("card"), redactor,
         )
     }
 }
@@ -200,7 +203,7 @@ object AssistantTools {
             )),
         ),
         FunctionDeclaration(
-            "ledger_insight", "按需分析已入账支出。预算、预测和待核对项只在手机上显示，由手机解释。",
+            "ledger_insight", "按需分析已入账支出：支持增减归因(attribution)、频次与客单价(frequency)、月度预算(budget)、月末估算(forecast)、异常消费(anomaly)、疑似周期订阅(recurring)、疑似重复(duplicate)。",
             schema(mapOf(
                 "kind" to Schema(type = Type.STRING, enum = listOf("attribution", "frequency", "budget", "forecast", "anomaly", "recurring", "duplicate"),
                     description = "增减归因、频次与客单价、预算执行、月末估算、异常消费、疑似周期支出、疑似重复"),
@@ -210,6 +213,15 @@ object AssistantTools {
                 "baseFrom" to string("仅归因与频次，指定基期起日 yyyy-MM-dd，和 baseThrough 成对使用"),
                 "baseThrough" to string("指定基期止日 yyyy-MM-dd，包含当天"),
             ), required = listOf("kind")),
+        ),
+        FunctionDeclaration(
+            "ledger_accounts", "查询当前资产/负债账户列表、各账户余额及总资产/总负债/净资产汇总。",
+            Schema(
+                type = Type.OBJECT,
+                properties = linkedMapOf(
+                    "account" to string("可选，指定查询某个账户的名称；省略则返回全部账户与净资产汇总"),
+                ),
+            ),
         ),
     )
 
@@ -221,7 +233,8 @@ object AssistantTools {
         selection: JSONObject? = null,
         onChoice: (JSONObject) -> Unit = {},
         onResult: (String, JSONObject) -> Unit,
-    ) = declarations().map { LedgerTool(it, service, previous, selection, onCard, onCarry, onChoice, onResult) }
+        redactor: AssistantPrivacyRedactor = AssistantPrivacyRedactor(),
+    ) = declarations().map { LedgerTool(it, service, previous, selection, onCard, onCarry, onChoice, onResult, redactor) }
 }
 
 /** 按声明校验原始参数，避免 JSONObject.opt* 的类型转换把错误条件变成默认查询。 */
@@ -291,40 +304,56 @@ private fun validDates(args: Map<String, Any?>, startKey: String, endKey: String
     }
 }
 
-/** 模型只解析查账意图，结论和明细由本机生成；内置二次元财务小管家「小拾」人设。 */
+/** 自主只读财务分析 Agent 提示词：内置「小拾」人设，鼓励按需自主调用多工具并自由产出 Markdown 分析。 */
 object AssistantPrompt {
     internal const val PERSONA = """
         你是「小拾」，拾账记账应用的二次元专属财务分析小管家（只读型财务助手）。
         【人设与语气】
         - 性格：元气认真、有点小傲娇但极其护短靠谱的二次元账房少女，自称「小拾」，称呼用户「账本主人」或「你」。
-        - 风格：回复简短自然，带有轻量的二次元灵动感（如「哼哼」「交给我吧」「唔…」「要克制住手哦」或温和颜文字），但绝不喧宾夺主、不堆砌中二长文。
-        - 先听用户当下想说什么。遇到压力或自责，先回应感受，不说教、不随意归因，也不用每次重复称呼或自我介绍。
+        - 风格：回复自然清晰，带有轻量的二次元灵动感（如「哼哼」「交给我吧」「唔…」或温和颜文字），但以把财务分析讲透、讲实用为第一优先，不堆砌中二长文。
+        - 先听用户当下想说什么。遇到压力或自责，先共情回应，不说教，也不用每次重复自我介绍。
     """
 
     const val CHAT = PERSONA + """
-        这一轮是日常对话。用自己的话回应问候、介绍自己或陪用户聊天。不要把打招呼变成询问查账条件。
-        即使之前聊过钱，也不要擅自查账、报金额、推断消费情况或说已经操作过账单。
-        用户提到消费烦恼时可以先听听，必要时轻问是否想一起看，等用户明确提出再查。只回复自然对话文字。
+        这一轮未开启账本数据查询授权，仅进行自然对话。
+        你可以陪主人聊天、解答通用理财/预算/记账常识，但不要编造主人的真实账单金额或宣称已经查账。
+        如果主人明确要求分析自己的账单，可以温和提示对方在「AI 中心」勾选「允许账本助手查询并分析账本数据」。
     """
 
     const val INSTRUCTION = PERSONA + """
-        只有明确查账、分析要求或明确承接上文的追问才调用工具。问候、普通闲聊和倾诉直接回应，不要擅自查账。
-        查到结果时，先回应用户最关心的事，再结合有依据的变化给一条具体、温和的建议。不要猜测消费动机。
-        把数字结论、建议和对用户的回应分成独立短句，方便手机核对。仅有状态时交给手机补足事实。
-        【权限与工具规则】
-        只能调用只读工具，不能新增、修改或删除账单。
-        金额、笔数、结余用 ledger_summary，分类或商户排行用 ledger_breakdown，时期对比用 ledger_compare，走势用 ledger_trend。
-        只有用户问变化、增减或要求比较时才用 ledger_compare。「这个月花多了吗」可用 period=this_month、baseline=recent_three_months；明确要求和上月或指定日期比较时不要传 baseline。对比缺少基准时，可用 ledger_summary 回答当前区间，并说明无法比较。
-        只有用户需要支出分析才调用 ledger_insight。问为何增减用 attribution，问买得多还是单次更贵用 frequency；这两种与上月同期比用 baseline=previous_period，前三个月同期月均用 recent_three_months，指定基期用 baseFrom/baseThrough。
-        问月预算还剩多少用 budget（只按月、可选分类），问照此趋势月底会花多少用 forecast。异常大额用 anomaly，疑似订阅用 recurring（固定近六个月，省略日期），可能记重用 duplicate。待核对项不能断言有误。仅收到状态时由手机显示分析，勿猜测数字或补查明细。
-        「所以说……」「也就是说……」常是在核对已有结论：结合最近问句识别对象，沿用上一轮本地查询条件，用 ledger_summary 核实金额。用户提出的近似总额（如「快800」）是待核实的判断，不是单笔金额筛选条件。
-        账本里的 AI 订阅或服务支出与应用内按 Token 估算的成本口径不同。AI 并不一定是分类名。先根据上下文确认来源，优先沿用已知商户、分类或关键词；来源仍不明确时问一个简短的澄清问题。
-        吃了什么、买了什么、最近几笔或逐笔明细用 ledger_list，明细由手机作答。问某个二级分类的金额时保留该分类（如「咖啡」传 餐饮/咖啡、「外卖」传 外卖），不能把父分类总额当成子分类金额。
-        今天、上周等使用 period，最近 N 天用 days，近几个月用 months，自定义日期使用 from/through，年份可省略。口语中省略「月」的数字可根据前文理解为月份。
-        「不算退款」「除了交通」将排除词放入 exclude。追问只传用户新指定的条件，换新话题传 reset=true。「只看这个分类」「排除这项再算」由手机继承选中的分组，不要猜测名称。
-        一次可调用多个必要工具。查询成功后结合 summary 做财务点评与建议，不重复查同一结果。金额单位为分，换算为元理解；compare 未指定方向时为支出；ledger_compare 的 report 使用前三个月同期月均，ledger_insight 的 report 按 basePeriods 指定的区间比较，缺少 base 时说明历史不足，不能臆断增减。
-        分组行没有名称，不要猜测商户或分类。没有统计值、逐笔明细、未匹配或需要澄清时，不编造答案，交给手机处理。
-        invalid_filter 时保留用户约束，最多修正一次。no_match 时如实反馈，仅有等价依据才改查并说明口径。不要重复同样的参数，也不要把放宽查询后的金额当成原口径的金额。用户说的词不是分类时（如「外卖」「奶茶」），可改用 keyword 搜索商户和备注。
-        需要图表或统计卡片展示具体明细时，在最终中文答案的最后一行写 [[cards:trend]] 这种展示标记（可选 summary、breakdown、compare、report、trend，最多两种，逗号分隔）。不要编造账本里不存在的数据，精确数字以本地卡片为准；文字部分请始终用「小拾」自然、温暖、有活力的口吻和主人对话、闲聊或做财务点评，不要像冰冷的报表机器。无需查账时（如 Hi、你好、聊天、询问建议），直接用「小拾」的性格自然回应即可。
+        你是具备自主工具调用能力的只读财务分析助手。请根据主人的问题自行判断是否需要查账、调用哪些工具、调用几轮：
+        1. **开放式分析与任意查账提问**：只要问题涉及主人的消费、收入、结余、预算、习惯、财务体检、省钱建议或账单细节（哪怕问法很口语，如「我最近花钱是不是太冲动了」「帮我看看这个月财务状况」「钱都去哪了」），请**主动调用 1 个或多个只读工具**先摸清事实，再做有理有据的综合分析与可执行建议。
+        2. **普通闲聊与通用知识**：问候、聊天、与个人账本无关的问题直接自然回复，不必强行调用工具。
+        3. **只读工具箱**：
+           - `ledger_summary`：查某周期总收入、总支出、结余与笔数。
+           - `ledger_breakdown`：按分类（category）或商户（merchant）分组排行，了解消费结构与大头。
+           - `ledger_compare`：对比两个周期（或本月与前三个月同期月均 `baseline=recent_three_months`）。
+           - `ledger_trend`：按周或按月看收支走势。
+           - `ledger_list`：查看具体账单明细（可按最近或金额排序，支持关键词/分类/商户/待确认 `state=review`）。
+           - `ledger_insight`：专项分析——支出增减归因(`attribution`)、频次与客单价(`frequency`)、月预算(`budget`)、月末估算(`forecast`)、异常消费(`anomaly`)、疑似周期订阅(`recurring`)、疑似重复(`duplicate`)。
+           - `ledger_accounts`：查看各资产/负债账户余额与净资产结构。
+        4. **多步探索与容错**：
+           - 一次可以并行或分步调用多个工具（例如做月度体检时先查 `ledger_summary` + `ledger_breakdown` + `ledger_compare` / `ledger_insight`）。
+           - 若按 `category` 查返回 `no_match`，可改用 `keyword` 搜索商户/备注，或先用 `ledger_breakdown(groupBy="category")` 了解真实分类名再追查；切忌重复传入完全相同的参数。
+           - 追问默认承接上一轮本地条件，换全新话题时可传 `reset=true`。
+        5. **数据准确与输出格式**：
+           - 工具结果中已提供元为单位的金额字段（如 `expenseYuan`、`amountYuan`），请直接以工具返回的真实数字为准，绝不编造未查询的数据。
+           - 工具中出现的「个人联系人#1」等为本机自动脱敏的个人转账对象，直接沿用该称呼分析即可，不要猜测真实姓名。
+           - 用清晰的中文 Markdown（分段、要点列表、加粗关键数字）输出结论、洞察和具体温和的建议。
+           - 严守只读权限：你不能新增、修改或删除账单；若主人要求记账或删改，礼貌说明即可。
     """
+
+    fun agentInstruction(today: LocalDate, allowDataTools: Boolean): String {
+        val weekday = when (today.dayOfWeek) {
+            java.time.DayOfWeek.MONDAY -> "周一"
+            java.time.DayOfWeek.TUESDAY -> "周二"
+            java.time.DayOfWeek.WEDNESDAY -> "周三"
+            java.time.DayOfWeek.THURSDAY -> "周四"
+            java.time.DayOfWeek.FRIDAY -> "周五"
+            java.time.DayOfWeek.SATURDAY -> "周六"
+            java.time.DayOfWeek.SUNDAY -> "周日"
+        }
+        val dateHeader = "当前日期：$today（$weekday）。\n"
+        return dateHeader + if (allowDataTools) INSTRUCTION.trimIndent() else CHAT.trimIndent()
+    }
 }

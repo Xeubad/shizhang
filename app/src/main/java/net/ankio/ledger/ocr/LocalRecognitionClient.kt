@@ -45,8 +45,9 @@ class LocalRecognitionClient(context: android.content.Context) {
         LocalInferenceGate.shared.run {
             checkAllowed()
             timing?.enter(Stage.DECODE)
-            val decodeOpts = BitmapFactory.Options().apply { inPreferredConfig = android.graphics.Bitmap.Config.RGB_565 }
-            val bitmap = BitmapFactory.decodeByteArray(submitted, 0, submitted.size, decodeOpts)
+            val bitmap = BitmapFactory.decodeByteArray(submitted, 0, submitted.size)
+                ?: BitmapFactory.decodeByteArray(submitted, 0, submitted.size,
+                    BitmapFactory.Options().apply { inPreferredConfig = android.graphics.Bitmap.Config.RGB_565 })
                 ?: throw RecognitionException("图片无法读取，请重新截图")
             try {
                 // A cancelled task never reaches persistence; the backend owns resources until inference ends.

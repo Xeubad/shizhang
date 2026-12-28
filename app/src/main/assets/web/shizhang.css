@@ -787,7 +787,7 @@ body.native-app #manual-panel #manual {padding-top: 10px;padding-bottom: max(8px
   padding: 0;
   width: 100%;
 }
-#manual .manual-account-time {margin: 2px 0;gap: 8px}
+#manual .manual-account-time {margin: 2px 0;gap: 16px}
 #manual .entry-import {
   width: 100%;
   min-height: 40px;

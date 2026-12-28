@@ -33,6 +33,8 @@ class PaymentSettingsUiTest {
                 assertEquals("true", web.value("!document.querySelector('#screenshot-storage, #automatic-toggle, #update-auto')"))
                 assertEquals("0", web.value("document.querySelectorAll('#settings .settings-group-head small, #settings .entry-state').length"))
                 web.await("[...document.querySelectorAll('[data-payment-app]')].every(e=>e.getAttribute('aria-checked')==='false') && document.querySelectorAll('#settings .steps .step').length===3")
+                // The entry is inside a collapsed native details group; open it as a user would before interacting.
+                web.run("document.querySelector('#category-management-entry').closest('details').open=true")
                 web.await("document.querySelector('#category-management-entry').getClientRects().length>0")
                 web.run("document.querySelector('#category-management-entry').click()")
                 web.await("document.querySelector('#sheet').open && document.querySelector('#category-manager h2')?.textContent==='分类管理'")

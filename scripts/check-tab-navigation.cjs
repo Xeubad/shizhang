@@ -28,9 +28,11 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
     const selected=getComputedStyle(active);
     const body=getComputedStyle(document.body);
     return {page:body.backgroundColor,body:ratio(body.color,body.backgroundColor),
-     weight:Number(selected.fontWeight),outline:parseFloat(selected.outlineWidth),focus:ratio(selected.outlineColor,nav.backgroundColor),
-     center:ratio(center.color,center.backgroundColor),ring:ratio(center.borderTopColor,center.backgroundColor),
-     tabs:[...document.querySelectorAll('#ledger .nav-item')].map(el=>ratio(getComputedStyle(el).color,nav.backgroundColor))};
+     weight:Number(selected.fontWeight),outline:parseFloat(selected.outlineWidth),
+     // The bottom nav is transparent; compare its focus ring with the page canvas.
+     focus:ratio(selected.outlineColor,body.backgroundColor),
+     center:ratio(center.color,body.backgroundColor),ring:ratio(center.borderTopColor,body.backgroundColor),
+     tabs:[...document.querySelectorAll('#ledger .nav-item')].map(el=>ratio(getComputedStyle(el).color,body.backgroundColor))};
    });
    assert.equal(theme.page,reducedMotion==='reduce'?'rgb(35, 27, 23)':'rgb(251, 247, 240)');
    assert(theme.body>=4.5&&theme.center>=4.5&&theme.ring>=3&&theme.tabs.every(x=>x>=4.5),JSON.stringify(theme));

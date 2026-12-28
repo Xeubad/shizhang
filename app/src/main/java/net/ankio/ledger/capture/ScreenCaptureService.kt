@@ -50,7 +50,7 @@ open class ScreenCaptureService:AccessibilityService() {
         if(event==null || !ledger.channels.captureEnabled())return
         if(event.eventType==AccessibilityEvent.TYPE_WINDOWS_CHANGED && event.windowChanges and AccessibilityEvent.WINDOWS_CHANGE_REMOVED!=0)
             knownWindows.remove(event.windowId)
-        if(event.eventType in setOf(AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,AccessibilityEvent.TYPE_WINDOWS_CHANGED,AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)) {
+        if(event.eventType in setOf(AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,AccessibilityEvent.TYPE_WINDOWS_CHANGED)) {
             val pkg=event.packageName?.toString()
             if(CapturePrivacy.manualPackageAllowed(pkg) && event.windowId>=0) {
                 if(knownWindows.size>64)knownWindows.clear()
@@ -93,8 +93,7 @@ open class ScreenCaptureService:AccessibilityService() {
             eventTypes=AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or AccessibilityEvent.TYPE_WINDOWS_CHANGED or AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
         }
         refreshScope()
-        if(Build.VERSION.SDK_INT>=33)cacheMode="clear_per_read"
-        cancelDisconnectedAlert()
+        if(Build.VERSION.SDK_INT>=33)cacheMode=if(runCatching { setCacheEnabled(false) }.getOrDefault(false))"disabled" else "disable_failed"
         current=this
         CaptureRuntime.attach(this)
         CaptureRuntime.refreshHealth()
@@ -118,7 +117,7 @@ open class ScreenCaptureService:AccessibilityService() {
         ledger.captureQueue.resume()
         ledger.changed()
     }
-    private suspend fun windowSnapshot(timeout:Long=400):CaptureProbeResult<List<CaptureWindow>> = windowProbe.readResult(timeout) {
+    private suspend fun windowSnapshot(timeout:Long=180):CaptureProbeResult<List<CaptureWindow>> = windowProbe.readResult(timeout) {
         val available=windows
         try { available.map { CaptureWindow(it.id,it.type,it.isActive,it.isFocused,it.layer,null,it.isInPictureInPictureMode) } }
         finally { available.forEach { it.recycle() } }
@@ -197,14 +196,10 @@ open class ScreenCaptureService:AccessibilityService() {
     }
     fun checkPaymentPages() { refreshScope();paymentMonitor.schedule() }
     internal fun automaticCaptureAvailable()=!busy.get() && ledger.captureQueue.hasCapacity()
-    internal fun clearAccessibilityCache():Boolean =
-        if(Build.VERSION.SDK_INT>=33)runCatching { clearCache() }.getOrDefault(false) else false
-
     fun paymentDiagnostics()=paymentMonitor.diagnostics()
         .apply {
             lastRecognitionTiming?.snapshot()?.let { put("recognitionTiming",it.toJson()) }
         }
-        .put("cacheMode",cacheMode)
         .put("feedback",banner.diagnostics())
         .put("captureBusy",busy.get()).put("queueSize",ledger.captureQueue.size())
         .put("runtimeRestore",org.json.JSONObject().put("attempts",runtimeRestoreAttempts)
@@ -256,7 +251,6 @@ open class ScreenCaptureService:AccessibilityService() {
                         ?:throw RecognitionException(if(observed==null || observed=="com.android.systemui")"暂时无法确认账单窗口，请收起浮层并在账单页重试" else "当前不是已支持的应用，请进入账单详情页重试")
                 }
                 activePackage=pkg
-                if(page!=null && page.windowId>=0)knownWindows[page.windowId]=pkg
                 val remaining=400L-(SystemClock.elapsedRealtime()-lastScreenshotAt)
                 if(lastScreenshotAt!=0L && remaining>0)delay(remaining)
                 if(!allowed())throw CancellationException()
@@ -279,28 +273,17 @@ open class ScreenCaptureService:AccessibilityService() {
                 requireRecognitionActive(::allowed)
                 lastScreenshotAt=SystemClock.elapsedRealtime()
                 timing?.enter(Stage.SCREENSHOT)
-                var usedDisplayFallback=false
-                bitmap=withTimeoutOrNull(4_000) {
-                    if(Build.VERSION.SDK_INT>=34) {
-                        try {
-                            screenshot(target.id)
-                        } catch(error:Exception) {
-                            if(error is PrivacyBlocked || error is CancellationException)throw error
-                            // 透明浮层或系统小窗调用 takeScreenshotOfWindow 可能返回非安全错误，降级整屏并二次核窗。
-                            usedDisplayFallback=true
-                            screenshot(null)
-                        }
-                    } else screenshot(null)
-                }?:throw RecognitionException("系统截图响应超时，请检查无障碍状态后重试")
+                bitmap=withTimeoutOrNull(4_000) { screenshot(if(Build.VERSION.SDK_INT>=34)target.id else null) }
+                    ?:throw RecognitionException("系统截图响应超时，请检查无障碍状态后重试")
                 timing?.enter(Stage.PREPARE)
                 if(!allowed())throw CancellationException()
                 // A specified-window frame belongs to the validated target even if the user has
-                // returned since acquisition. Full-display capture needs a second owner check.
-                if((Build.VERSION.SDK_INT<34 || usedDisplayFallback) && currentTarget(pkg,target.id)==null)
+                // returned since acquisition. Legacy full-display capture needs a second owner check.
+                if(Build.VERSION.SDK_INT<34 && currentTarget(pkg,target.id)==null)
                     throw RecognitionException("页面已经切换，本次截图未发送，可打开详情摇一摇补录")
                 if(automatic)ledger.tasks.diagnose(task,"capture_context","payment_success_result:${System.currentTimeMillis()}")
                 ledger.tasks.diagnose(task,"timing","captured_age_ms=${SystemClock.elapsedRealtime()-trigger.eventAtMs}")
-                val image=withContext(Dispatchers.Default) { ledger.recognizer.prepareScreenshot(bitmap!!, maxDimension = 1600) }
+                val image=withContext(Dispatchers.Default) { ledger.recognizer.prepareScreenshot(bitmap!!, maxDimension = 1440) }
                 // Queueing and inference need only the prepared JPEG. Release the full display copy first.
                 bitmap?.recycle();bitmap=null
                 if(!allowed())throw CancellationException()
@@ -310,17 +293,17 @@ open class ScreenCaptureService:AccessibilityService() {
                 if(timing!=null)lastRecognitionTiming=timing
                 ledger.changed()
             } catch(blocked:PrivacyBlocked) {
-                if(page!=null)paymentMonitor.rejectFrame(page,permanent=true)
+                if(page!=null)paymentMonitor.rejectFrame(page)
                 task?.let(ledger.tasks::delete)
                 ledger.executionLog.event(if(automatic)"payment_auto" else "ocr","capture","privacy_skipped")
                 // Automatic probes stay silent. An explicit shake must explain its refusal,
                 // without acquiring pixels or leaving a failed financial record behind.
                 if(!automatic && allowed())feedback(blocked.userMessage)
             } catch(cancelled:CancellationException) {
-                if(page!=null && !enqueued)paymentMonitor.rejectFrame(page,permanent=false)
+                if(page!=null && !enqueued)paymentMonitor.rejectFrame(page)
                 if(!enqueued)task?.let { ledger.tasks.update(it,"CANCELLED","识别已停止，未新增账单");ledger.changed() }
             } catch(error:Exception) {
-                if(page!=null && !enqueued)paymentMonitor.rejectFrame(page,permanent=false)
+                if(page!=null && !enqueued)paymentMonitor.rejectFrame(page)
                 val message=(error as? RecognitionException)?.userMessage?:"获取截图失败，请在账单详情页重试"
                 ledger.executionLog.event(if(automatic)"payment_auto" else channel.key,"capture","failed",org.json.JSONObject().put("message",message).put("errorType",error.javaClass.simpleName))
                 task?.let {
@@ -343,8 +326,8 @@ open class ScreenCaptureService:AccessibilityService() {
                 val buffer=result.hardwareBuffer
                 val image=try { Bitmap.wrapHardwareBuffer(buffer,result.colorSpace)?.let { hardware ->
                     try {
-                        // 优先保留完整 ARGB_8888 避免高分屏/广色域拷贝降质；仅在失败时降级 RGB_565。
-                        hardware.copy(Bitmap.Config.ARGB_8888,false) ?: hardware.copy(Bitmap.Config.RGB_565,false)
+                        // 截图无需透明通道，优先拷贝为 RGB_565 使单帧软件内存减半。
+                        hardware.copy(Bitmap.Config.RGB_565,false) ?: hardware.copy(Bitmap.Config.ARGB_8888,false)
                     } finally { hardware.recycle() }
                 } } catch(_:Exception) { null } finally { buffer.close() }
                 if(!continuation.isActive) { image?.recycle();return }
@@ -374,59 +357,11 @@ open class ScreenCaptureService:AccessibilityService() {
         timing?.stop()
         return null
     }
-    private fun notifyDisconnectedIfNeeded() {
-        if(!ledger.channels.captureEnabled() || !ledger.captureHealth.permissionDefinitelyMissing())return
-        runCatching {
-            val manager=getSystemService(android.app.NotificationManager::class.java)
-            if(!manager.areNotificationsEnabled())return
-            if(manager.getNotificationChannel(DISCONNECT_ALERT_CHANNEL)==null) {
-                manager.createNotificationChannel(
-                    android.app.NotificationChannel(
-                        DISCONNECT_ALERT_CHANNEL,
-                        "页面识别断开提醒",
-                        android.app.NotificationManager.IMPORTANCE_DEFAULT,
-                    ).apply {
-                        description="当无障碍服务失效时提醒重新开启"
-                        setShowBadge(false)
-                    }
-                )
-            }
-            val intent=ledger.captureHealth.repairIntent()
-            val pending=android.app.PendingIntent.getActivity(
-                this,
-                NOTIFICATION_DISCONNECTED_ID,
-                intent,
-                android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE,
-            )
-            val notification=android.app.Notification.Builder(this,DISCONNECT_ALERT_CHANNEL)
-                .setSmallIcon(net.ankio.ledger.R.drawable.ic_shizhang_notification)
-                .setColor(getColor(net.ankio.ledger.R.color.shizhang_caramel))
-                .setContentTitle("页面识别已关闭")
-                .setContentText("无障碍权限已失效，点此重新开启以恢复自动记账")
-                .setContentIntent(pending)
-                .setAutoCancel(true)
-                .setOnlyAlertOnce(true)
-                .setCategory(android.app.Notification.CATEGORY_STATUS)
-                .setVisibility(android.app.Notification.VISIBILITY_PRIVATE)
-                .setLocalOnly(true)
-                .build()
-            manager.notify(NOTIFICATION_DISCONNECTED_ID,notification)
-        }
-    }
-
-    private fun cancelDisconnectedAlert() {
-        runCatching {
-            getSystemService(android.app.NotificationManager::class.java).cancel(NOTIFICATION_DISCONNECTED_ID)
-        }
-    }
-
     override fun onInterrupt() { cancelAcquisition() }
     private fun releaseConnection() {
         connectionRestore?.cancel();connectionRestore=null
         captureServiceStopped();knownWindows.clear()
-        val shouldWarn=ledger.channels.captureEnabled() && ledger.captureHealth.permissionDefinitelyMissing()
         ledger.captureHealth.suspendForMissingPermission()
-        if(shouldWarn)notifyDisconnectedIfNeeded()
         // 由仍持有连接的运行时停止保活，避免旧连接的 onDestroy 误停新连接。
         CaptureRuntime.detach(this)
         if(current===this)current=null
@@ -435,8 +370,6 @@ open class ScreenCaptureService:AccessibilityService() {
     override fun onUnbind(intent:Intent?):Boolean { releaseConnection();return super.onUnbind(intent) }
     override fun onDestroy() { releaseConnection();paymentMonitor.close();windowProbe.close();rootProbe.close();super.onDestroy() }
     companion object {
-        private const val DISCONNECT_ALERT_CHANNEL="capture_disconnect_alert"
-        private const val NOTIFICATION_DISCONNECTED_ID=4703
         val PACKAGES=PaymentApps.entries.map { it.packageName }.toSet()
         @Volatile var current:ScreenCaptureService?=null;private set
     }

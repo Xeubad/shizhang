@@ -187,34 +187,40 @@ async function check(browser, scenario) {
   if (scenario === 'local') {
     await run({allowed: false, hasApiKey: false, chatConsent: false, summaryConsent: false, baseUrl: '', model: '', sessionIds: []});
     await click('#stats .assistant-entry');
-    assert.equal(await page.evaluate(() => LedgerNative.created), 1);
+    assert.equal(await page.evaluate(() => LedgerNative.created), undefined);
     const assistantFits = () => page.locator('#assistant').evaluate(node => node.scrollWidth <= node.clientWidth);
     assert.equal(await assistantFits(), true);
-    assert.equal(await page.locator('#asst-question').isEnabled(), true);
-    assert.equal(await page.locator('#asst-setup').isVisible(), false);
-    assert.match(await page.locator('#asst-mode-note').innerText(), /本机/);
+    assert.equal(await page.locator('#asst-question').isDisabled(), true);
+    assert.equal(await page.locator('#asst-go-ai').isVisible(), true);
+    assert.match(await log.innerText(), /AI 中心/);
     await shot('local-empty');
+    await click('#asst-go-ai');
+    await page.locator('#sheet').waitFor({state: 'visible'});
+    assert.equal(await page.locator('#asst-chat-consent').isDisabled(), true);
+    assert.equal(await page.locator('#asst-summary-consent').isDisabled(), true);
+    await page.evaluate(() => closeSheet(false));
+    await run({allowed: true, hasApiKey: true, chatConsent: true, summaryConsent: true,
+      model: 'shared-model', baseUrl: 'https://fake.invalid/v1', policyRevision: 'policy-1', sessionIds: []});
+    await page.evaluate(() => AssistantScreen.open());
+    assert.equal(await page.evaluate(() => LedgerNative.created), 1);
+    assert.equal(await page.locator('#asst-question').isEnabled(), true);
     await page.fill('#asst-question', '今天花了多少');
     await click('#asst-send');
     assert.deepEqual((await asks()).map(([raw, text]) => [JSON.parse(raw), text]), [[{
       sessionId: 'original', question: '今天花了多少', policyRevision: 'policy-1', sessionRevision: 'session-1',
     }, '今天花了多少']]);
     const turn = {state: 'completed', status: 'ok', question: '今天花了多少', explanation: '今天花了 12 元。',
-      answerVersion: 2, source: 'local', cards: [{kind: 'summary', from: '2024-03-30', through: '2024-03-30',
+      answerVersion: 2, source: 'model', cards: [{kind: 'summary', from: '2024-03-30', through: '2024-03-30',
         totals: {expense: 1200, income: 0, balance: -1200, expenseCount: 1, incomeCount: 0},
         filters: [{label: '日期', value: '2024-03-30'}], detail: {from: '2024-03-30', through: '2024-03-30', direction: 'EXPENSE'}}]};
     await run({turns: [turn], sessionRevision: 'session-2', runningSession: null});
-    await log.getByText('本机计算').waitFor();
+    await log.getByText('模型协助解读').waitFor();
     assert.match(await log.innerText(), /12 元/);
     await click('.asst-stats-toggle');
     assert.match(await log.locator('.asst-stats-body').innerText(), /支出.*12\.00/s);
     await shot('local-result');
-    await run({turns: [turn, {state: 'completed', status: 'no_match', source: 'local_partial', question: '今年同比',
-      explanation: '可比记录不足。', answerVersion: 2}], sessionRevision: 'session-3'});
-    await page.evaluate(() => AssistantScreen.open());
-    assert.match(await log.locator('.asst-source').last().innerText(), /本机.*不足/);
-    await run({turns: [{state: 'completed', status: 'ok', source: 'local', question: '总忍不住点外卖',
-      explanation: '小拾陪你看看。', answerVersion: 2, pendingAction: {label: '看看外卖支出', question: '那你帮我看看'}}]});
+    await run({turns: [{state: 'completed', status: 'ok', source: 'model', question: '总忍不住点外卖',
+      explanation: '小拾陪你看看。', answerVersion: 2, pendingAction: {label: '看看外卖支出', question: '那你帮我看看'}}], sessionRevision: 'session-3'});
     await page.evaluate(() => AssistantScreen.open());
     await page.fill('#asst-question', '本机草稿');
     await log.getByRole('button', {name: '看看外卖支出'}).click();
@@ -222,41 +228,18 @@ async function check(browser, scenario) {
       policyRevision: 'policy-1', sessionRevision: 'session-3'});
     assert.equal(await page.inputValue('#asst-question'), '本机草稿');
     await click('#asst-stop');
-    await page.selectOption('#asst-mode', 'local');
-    const [modeSave] = await page.evaluate(() => LedgerNative.saves);
-    assert.deepEqual(modeSave, {enabled: true, mode: 'local', chatConsent: false, summaryConsent: false,
-      policyRevision: 'policy-1', model: '', baseUrl: ''});
-    await click('#asst-settings');
-    assert.equal(await page.locator('#asst-chat-consent').isDisabled(), true);
-    assert.equal(await page.locator('#asst-summary-consent').isDisabled(), true);
-    await page.uncheck('#asst-enabled');
-    await click('#asst-save');
+    await run({assistantEnabled: false, policyRevision: 'policy-off'});
+    await page.evaluate(() => AssistantScreen.refresh());
     assert.equal(await page.locator('#asst-question').isDisabled(), true);
     assert.equal(await log.locator('.asst-turn').count(), 1);
-    await page.check('#asst-enabled');
-    await click('#asst-save');
+    assert.equal(await page.locator('#asst-go-ai').isVisible(), true);
+    await run({assistantEnabled: true, policyRevision: 'policy-on'});
+    await page.evaluate(() => AssistantScreen.refresh());
     assert.equal(await page.locator('#asst-question').isEnabled(), true);
     assert.equal(await page.inputValue('#asst-question'), '本机草稿');
-    await run({hasApiKey: true, model: 'shared-model', baseUrl: 'https://fake.invalid/v1', policyRevision: 'new-model'});
-    await page.evaluate(() => AssistantScreen.open());
-    await page.selectOption('#asst-mode', 'auto');
-    await click('#asst-settings');
-    await page.check('#asst-chat-consent');
-    assert.equal(await page.locator('#asst-summary-consent').isEnabled(), true);
-    assert.equal(await page.locator('#asst-summary-consent').isChecked(), false);
-    await click('#asst-save');
-    assert.match(await page.locator('#asst-mode-note').innerText(), /shared-model/);
-    await click('#asst-settings');
-    await page.check('#asst-summary-consent');
     await page.evaluate(() => LedgerUI.event('fontScale', 1.5));
     assert.equal(await assistantFits(), true);
     await page.evaluate(() => LedgerUI.event('fontScale', 1));
-    await shot('policy-settings');
-    await run({policyRevision: 'changed-destination', baseUrl: 'https://other.invalid/v1', chatConsent: false});
-    await click('#asst-save');
-    assert.equal(await page.locator('#asst-summary-consent').isChecked(), false);
-    assert.equal(await page.locator('#asst-chat-consent').isChecked(), false);
-    assert.match(await page.locator('#asst-service-address').innerText(), /other.invalid/);
     assert.deepEqual(await calls(), []);
     assert.deepEqual(errors, []);
     return;
@@ -290,13 +273,13 @@ async function check(browser, scenario) {
     return;
   }
   if (scenario === 'history') {
-    await click('#stats .assistant-entry');
-    await click('#asst-settings');
+    await page.evaluate(() => { go('settings'); openAiCenterPanel(); });
     const disclosure = await page.locator('#asst-disclosure').innerText();
-    assert.match(disclosure, /最近 6 个已完成的对话轮次/);
-    assert.match(disclosure, /原文/);
-    await click('#asst-settings');
-    assert.match(disclosure, /同一服务/);
+    assert.match(disclosure, /最近 6 轮对话上下文/);
+    assert.match(disclosure, /只读查账工具/);
+    assert.match(disclosure, /自动脱敏/);
+    await page.evaluate(() => { closeSheet(false); go('stats'); });
+    await click('#stats .assistant-entry');
     for (const length of [0, 6, 7, 16, 30]) {
       const turns = Array.from({length}, (_, i) => ({question: `问题${i}`, state: 'completed', status: 'ok'}));
       if (length) turns[length - 1].status = 'no_match';
@@ -373,7 +356,8 @@ async function check(browser, scenario) {
     await page.evaluate(() => AssistantScreen.open());
     await tick({model: 'model-b', runningSession: null, turns: [{...running, state: 'interrupted'}]});
     assert.equal(await stage.count(), 0);
-    assert.match(await page.locator('#asst-mode-note').innerText(), /model-b/);
+    assert.match(await log.innerText(), /本轮已停止/);
+    assert.equal(await page.locator('#asst-question').isEnabled(), true);
     await click('#asst-history-open');
     await click('#asst-rename');
     await page.fill('#asst-rename-input', '新名字<示例>');
@@ -582,11 +566,8 @@ async function check(browser, scenario) {
   assert.doesNotMatch(JSON.stringify(await page.evaluate(() => AssistantScreen.statisticsContext())), /合成|餐饮|budget/);
   await run({allowed: false});
   await click('#stats-interpret');
-  assert.match(await panel.innerText(), /授权/);
-  await run({allowed: true, mode: 'local'});
-  await click('#stats-interpret');
-  assert.match(await panel.innerText(), /仅本机/);
-  await run({mode: 'auto'});
+  assert.match(await panel.innerText(), /AI 中心.*授权/);
+  await run({allowed: true, mode: 'auto'});
   await click('#stats-interpret');
   await run({policyRevision: 'stats-changed'});
   await click('#stats-confirm');

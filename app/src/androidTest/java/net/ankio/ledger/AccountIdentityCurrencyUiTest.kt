@@ -87,12 +87,21 @@ class AccountIdentityCurrencyUiTest {
                         const total = document.getElementById('analysis-total');
                         const amount = total.innerText;
                         if (!/^¥ [0-9]/.test(amount) || amount !== document.getElementById('stats-expense').innerText) return false;
+                        // 符号和数字共用一个文本节点，按实际排版检查两者的字号和间距。
+                        const text = total.firstChild;
+                        if (total.childNodes.length !== 1 || text.nodeType !== Node.TEXT_NODE) return false;
                         const style = getComputedStyle(total);
                         const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
-                        const fontSize = parseFloat(style.fontSize);
-                        const rect = total.getBoundingClientRect();
-                        return style.visibility === 'visible' && Math.abs(fontSize - 2 * rem) < 0.1 &&
-                            rect.width > 0 && rect.height >= fontSize && total.scrollWidth <= total.clientWidth + 1;
+                        const range = document.createRange();
+                        range.setStart(text, 0);
+                        range.setEnd(text, 1);
+                        const symbol = range.getBoundingClientRect();
+                        range.setStart(text, 2);
+                        range.setEnd(text, 3);
+                        const digit = range.getBoundingClientRect();
+                        return style.visibility === 'visible' && Math.abs(parseFloat(style.fontSize) - 2 * rem) < 0.1 &&
+                            symbol.width > 0 && digit.width > 0 && digit.left > symbol.right &&
+                            symbol.top < digit.bottom && digit.top < symbol.bottom;
                     })()""".trimIndent()))
                 }
                 web.run("go('assets');editAccount(${account.id})")

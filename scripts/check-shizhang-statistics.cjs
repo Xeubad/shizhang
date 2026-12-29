@@ -215,9 +215,11 @@ async function check(browser) {
   await fits();
   assert.equal(await text('#stats-compare-range'), '2007-12-31 至 2008-01-01 对比 2007-12-29 至 2007-12-30');
   assert.match(await text('#stats-change'), /暂无/);
+  const readsBeforeAnalyze = await page.evaluate(() => LedgerNative.assistantReads);
   await click('#stats-analyze');
   await details('previous', []);
   assert.deepEqual(await ledger(), original);
+  assert.deepEqual(await page.evaluate(() => [LedgerNative.asks, LedgerNative.assistantReads]), [[], readsBeforeAnalyze]);
   await click('#stats .assistant-entry');
   assert.equal(await context(), null);
   await click('#asst-history-open');

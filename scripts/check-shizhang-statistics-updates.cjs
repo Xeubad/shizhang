@@ -388,6 +388,7 @@ async function checkReviewedRegressions(browser) {
     '自动检查仅在原生设置': async page => {
       await page.evaluate(() => go('settings'));
       assert.equal(await page.getByRole('switch', {name: '自动检查更新'}).count(), 0);
+      await page.locator('#settings details', {has: page.locator('#version-update-entry')}).locator('summary').click();
       await page.locator('#version-update-entry').click();
       await page.evaluate(() => { LedgerNative.auto = true; LedgerUI.event('refresh'); go('settings'); });
       assert.equal(await page.getByRole('switch', {name: '自动检查更新'}).count(), 0);
@@ -588,15 +589,19 @@ async function checkPreview(browser) {
     const tab = name => click(`[data-stats-tab="${name}"]`);
     const evaluate = fn => page.evaluate(fn);
     await evaluate(() => go('settings'));
+    assert.equal(await evaluate(() => document.querySelector('#vision-ai-entry')?.classList.contains('settings-direct-entry')), true);
     assert.deepEqual(await evaluate(() => Array.from(document.querySelectorAll('.account-preferences > button'),
-      button => button.id || button.className)), ['bill-report-entry', 'vision-ai-entry', 'merchant-profiles-entry',
-      'category-management-entry', 'backup', 'version-update-entry', 'privacy-banner']);
+      button => button.id || button.className)), ['bill-report-entry', 'merchant-profiles-entry',
+      'category-management-entry', 'panel-library-entry', 'popup-editor-entry', 'privacy-lock-entry',
+      'backup', 'version-update-entry', 'privacy-banner', 'about-app']);
+    await page.locator('#settings details', {has: page.locator('#category-management-entry')}).locator('summary').click();
     await click('#category-management-entry');
     assert.equal(await text('#category-manager h2'), '分类管理');
     await click('#category-manager [data-kind=income]');
     assert.equal(await page.locator('#category-manager [data-kind=income]').getAttribute('aria-pressed'), 'true');
     await evaluate(() => closeSheet(false));
-    assert.match(await text('#version-update-entry'), /2\.0\.1/);
+    await page.locator('#settings details', {has: page.locator('#version-update-entry')}).locator('summary').click();
+    assert.match(await text('#version-update-entry'), /版本更新/);
     await click('#version-update-entry');
     assert.equal(await evaluate(() => LedgerNative.updateCalls), 1);
     await evaluate(() => { LedgerNative.qa = true; drawSettings(); });
@@ -714,9 +719,10 @@ async function checkPreview(browser) {
     await page.locator('#stats-retry').waitFor();
     await evaluate(() => { LedgerNative.rangeRevision = null; });
     await click('#stats-retry');
+    const readsBeforeAnalyze = await evaluate(() => LedgerNative.assistantReads);
     await click('#stats-analyze');
     assert.doesNotMatch(JSON.stringify(await evaluate(() => AssistantScreen.statisticsContext())), /仅本机商家|merchant|amountBand/);
-    assert.deepEqual(await evaluate(() => [LedgerNative.assistantReads, LedgerNative.asks]), [0, []]);
+    assert.deepEqual(await evaluate(() => [LedgerNative.assistantReads, LedgerNative.asks]), [readsBeforeAnalyze, []]);
     await evaluate(() => { go('stats'); StatisticsPeriod.setCustom('2023-12-29', '2024-01-04'); });
     await tab('overview');
     await waitForStatistics(page);

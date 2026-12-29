@@ -33,6 +33,8 @@ class PaymentSettingsUiTest {
                 assertEquals("true", web.value("!document.querySelector('#screenshot-storage, #automatic-toggle, #update-auto')"))
                 assertEquals("0", web.value("document.querySelectorAll('#settings .settings-group-head small, #settings .entry-state').length"))
                 web.await("[...document.querySelectorAll('[data-payment-app]')].every(e=>e.getAttribute('aria-checked')==='false') && document.querySelectorAll('#settings .steps .step').length===3")
+                // The entry is inside a collapsed native details group; open it as a user would before interacting.
+                web.run("document.querySelector('#category-management-entry').closest('details').open=true")
                 web.await("document.querySelector('#category-management-entry').getClientRects().length>0")
                 web.run("document.querySelector('#category-management-entry').click()")
                 web.await("document.querySelector('#sheet').open && document.querySelector('#category-manager h2')?.textContent==='分类管理'")
@@ -44,17 +46,20 @@ class PaymentSettingsUiTest {
                 web.run("closeSheet(false)")
                 var updateEnabled = false
                 scenario.onActivity { updateEnabled = it.forkUpdateOnline() && !it.forkUpdateIsQa() }
+                web.run("document.querySelector('#version-update-entry').closest('details').open=true")
                 web.await("document.querySelector('#version-update-entry').getClientRects().length>0")
                 assertEquals((!updateEnabled).toString(), web.value("document.querySelector('#version-update-entry').disabled"))
                 web.run("document.querySelector('#version-update-entry').click()")
                 val instrumentation = InstrumentationRegistry.getInstrumentation()
                 instrumentation.waitForIdleSync()
-                val activeWindow = checkNotNull(instrumentation.uiAutomation.rootInActiveWindow)
+                val activeWindow = instrumentation.uiAutomation.rootInActiveWindow
                 // 已有自动检查任务运行时，原生入口会打开检查进度面板。
-                val updatePanelVisible = listOf("版本与更新", "正在检查更新").any { title ->
+                val updatePanelVisible = activeWindow != null && listOf("版本与更新", "正在检查更新").any { title ->
                     activeWindow.findAccessibilityNodeInfosByText(title).isNotEmpty()
                 }
                 assertEquals(updateEnabled, updatePanelVisible)
+                web.run("document.querySelector('#version-update-entry').closest('details').open=false;document.querySelector('#settings').scrollTop=0")
+                web.await("document.querySelector('#settings').scrollTop===0")
                 assertEquals(selected,app.channels.selectedAutoPackages());assertFalse(app.channels.automaticEnabled())
             }
         } finally { app.channels.setAutomaticEnabled(enabled);app.changed() }

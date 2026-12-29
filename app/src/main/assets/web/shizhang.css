@@ -788,6 +788,7 @@ body.native-app #manual-panel #manual {padding-top: 10px;padding-bottom: max(8px
   width: 100%;
 }
 #manual .manual-account-time {margin: 2px 0;gap: 16px}
+#manual-account {min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap}
 #manual .entry-import {
   width: 100%;
   min-height: 40px;
@@ -934,7 +935,7 @@ body.native-app #manual-panel #manual {padding-top: 10px;padding-bottom: max(8px
   gap: 12px;
 }
 #stats .stats-hero-card .analysis-total {
-  font-size: 30px;
+  font-size: 2rem;
   font-weight: 800;
   letter-spacing: -0.5px;
   font-variant-numeric: tabular-nums;

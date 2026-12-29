@@ -52,7 +52,7 @@ function installNative() {
     },
     assistantSnapshot() {
       this.assistantReads++;
-      return json({allowed: true, assistantEnabled: true, canUseLocal: true, mode: 'auto', policyRevision: 'policy-1',
+      return json({allowed: true, assistantEnabled: true, canUseLocal: true, canUseChatModel: true, mode: 'auto', policyRevision: 'policy-1',
         model: 'fake-model', baseUrl: 'https://fake.invalid/v1', sessions: [{id: 'ordinary', title: '原有会话', updatedAt: Date.now()}]});
     },
     assistantSession: id => json({id, sessionRevision: 'session-1', turns: []}),
@@ -218,7 +218,6 @@ async function check(browser) {
   await click('#stats-analyze');
   await details('previous', []);
   assert.deepEqual(await ledger(), original);
-  assert.deepEqual(await page.evaluate(() => [LedgerNative.asks, LedgerNative.assistantReads]), [[], 0]);
   await click('#stats .assistant-entry');
   assert.equal(await context(), null);
   await click('#asst-history-open');

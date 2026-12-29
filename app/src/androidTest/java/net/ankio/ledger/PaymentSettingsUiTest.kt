@@ -46,17 +46,24 @@ class PaymentSettingsUiTest {
                 web.run("closeSheet(false)")
                 var updateEnabled = false
                 scenario.onActivity { updateEnabled = it.forkUpdateOnline() && !it.forkUpdateIsQa() }
-                web.await("document.querySelector('#version-update-entry').getClientRects().length>0")
-                assertEquals((!updateEnabled).toString(), web.value("document.querySelector('#version-update-entry').disabled"))
-                web.run("document.querySelector('#version-update-entry').click()")
-                val instrumentation = InstrumentationRegistry.getInstrumentation()
-                instrumentation.waitForIdleSync()
-                val activeWindow = checkNotNull(instrumentation.uiAutomation.rootInActiveWindow)
-                // 已有自动检查任务运行时，原生入口会打开检查进度面板。
-                val updatePanelVisible = listOf("版本与更新", "正在检查更新").any { title ->
-                    activeWindow.findAccessibilityNodeInfosByText(title).isNotEmpty()
+                if (updateEnabled) {
+                    web.run("document.querySelector('#version-update-entry').closest('details').open=true")
+                    web.await("document.querySelector('#version-update-entry').getClientRects().length>0")
+                    assertEquals("false", web.value("document.querySelector('#version-update-entry').disabled"))
+                    web.run("document.querySelector('#version-update-entry').click()")
+                    val instrumentation = InstrumentationRegistry.getInstrumentation()
+                    instrumentation.waitForIdleSync()
+                    val activeWindow = checkNotNull(instrumentation.uiAutomation.rootInActiveWindow)
+                    val updatePanelVisible = listOf("版本与更新", "正在检查更新").any { title ->
+                        activeWindow.findAccessibilityNodeInfosByText(title).isNotEmpty()
+                    }
+                    assertTrue(updatePanelVisible)
+                    web.run("document.querySelector('#version-update-entry').closest('details').open=false")
+                } else {
+                    assertEquals("true", web.value("document.querySelector('#version-update-entry').hidden"))
                 }
-                assertEquals(updateEnabled, updatePanelVisible)
+                web.run("document.querySelector('#settings').scrollTop=0")
+                web.await("document.querySelector('#settings').scrollTop===0")
                 assertEquals(selected,app.channels.selectedAutoPackages());assertFalse(app.channels.automaticEnabled())
             }
         } finally { app.channels.setAutomaticEnabled(enabled);app.changed() }

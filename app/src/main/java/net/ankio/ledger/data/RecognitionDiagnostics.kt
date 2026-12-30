@@ -3,12 +3,74 @@ package net.ankio.ledger.data
 import android.os.Build
 import net.ankio.ledger.BuildConfig
 import org.json.JSONObject
+import java.io.File
 
 /** Separate, explicitly exported technical report. Financial backups keep their original contract. */
 object RecognitionDiagnostics {
-    fun encode(app:net.ankio.ledger.LedgerApp):String=JSONObject(encode(app.tasks,app.shakeRuntime.snapshot()))
-        .put("version",2).put("exportedAt",System.currentTimeMillis()).put("permissions",permissions(app))
-        .put("execution",app.executionLog.snapshot()).toString(2)
+    data class EncodedReport(
+        val json: String,
+        val sizeBytes: Long,
+        val ringEventCount: Int,
+        val debugEventCount: Int,
+        val attemptCount: Int,
+        val hasCrash: Boolean,
+        val redactedFields: Int,
+    )
+
+    fun encode(app:net.ankio.ledger.LedgerApp):String = encodeReport(app).json
+
+    fun encodeReport(app:net.ankio.ledger.LedgerApp):EncodedReport {
+        val execution = app.executionLog.snapshot()
+        val ringBuffer = app.executionLog.ringSnapshot()
+        val crash = app.crashSummary.read()
+        val raw = JSONObject(encode(app.tasks,app.shakeRuntime.snapshot()))
+            .put("version",3)
+            .put("appVersionCode",BuildConfig.VERSION_CODE)
+            .put("exportedAt",System.currentTimeMillis())
+            .put("permissions",permissions(app))
+            .put("execution",execution)
+            .put("ringBuffer",ringBuffer)
+            .put("crashSummary",crash ?: JSONObject.NULL)
+        val attemptCount = raw.optJSONArray("attempts")?.length() ?: 0
+        val sanitized = DiagnosticSanitizer.sanitize(raw)
+        sanitized.json.put(
+            "sanitization",
+            JSONObject()
+                .put("level","strict")
+                .put("redactedFields",sanitized.redactedFields)
+                .put("containsScreenshots",false)
+                .put("containsBills",false)
+                .put("containsCredentials",false)
+        )
+        val text = sanitized.json.toString(2)
+        return EncodedReport(
+            json = text,
+            sizeBytes = text.toByteArray(Charsets.UTF_8).size.toLong(),
+            ringEventCount = ringBuffer.optJSONArray("events")?.length() ?: 0,
+            debugEventCount = execution.optJSONArray("events")?.length() ?: 0,
+            attemptCount = attemptCount,
+            hasCrash = crash != null,
+            redactedFields = sanitized.redactedFields,
+        )
+    }
+
+    fun writeShareFile(app:net.ankio.ledger.LedgerApp):File {
+        val dir = File(app.cacheDir, SHARE_DIR).apply { mkdirs() }
+        cleanupTempFiles(app.cacheDir)
+        val target = File(dir, DiagnosticExportMeta.fileName(BuildConfig.VERSION_NAME))
+        target.writeText(encode(app), Charsets.UTF_8)
+        return target
+    }
+
+    fun cleanupTempFiles(cacheDir:File) {
+        runCatching {
+            val dir = File(cacheDir, SHARE_DIR)
+            if (!dir.exists()) return
+            dir.listFiles()?.forEach { file -> runCatching { file.delete() } }
+        }
+    }
+
+    private const val SHARE_DIR = "diagnostics"
     fun permissions(app:net.ankio.ledger.LedgerApp):JSONObject {
         val channels=JSONObject()
         listOf(net.ankio.ledger.capture.ChannelSettings.Channel.OCR).forEach { channel ->
@@ -31,6 +93,9 @@ object RecognitionDiagnostics {
             .put("recognitionQueue",JSONObject().put("size",app.captureQueue.size()).put("maxPending",net.ankio.ledger.capture.PaymentRecognitionQueue.MAX_PENDING))
             .put("screenshotStorage",app.screenshots.stats())
             .put("wechatPaymentMonitor",net.ankio.ledger.capture.ScreenCaptureService.current?.paymentDiagnostics()?:JSONObject().put("enabled",app.channels.wechatAutoEnabled()).put("connected",false))
+            .put("notificationAuto",net.ankio.ledger.capture.PaymentNotificationListenerService.diagnostics(app))
+            .put("screenshotWatch",net.ankio.ledger.capture.ScreenshotCaptureJobService.diagnostics(app))
+            .put("voiceAssistant",net.ankio.ledger.capture.LedgerVoiceInteractionService.diagnostics(app))
             .put("requestedPermissions",requested).put("targetSdk",app.applicationInfo.targetSdkVersion)
             .put("backgroundConfirmations",confirmations)
             .put("installer",installer?:JSONObject.NULL)

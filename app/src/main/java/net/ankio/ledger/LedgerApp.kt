@@ -23,6 +23,7 @@ class LedgerApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        crashSummary.installDefaultHandler(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
         if (!store.recoverMigration()) {
             taskRecovery.completeExceptionally(IllegalStateException("账本恢复待复核，暂停写入"))
             return
@@ -73,7 +74,8 @@ class LedgerApp : Application() {
                 val cents=store.get(to)?.bill?.amountCents
                 tasks.reassignRecord(from,to,if(cents==null)"已记账" else "已记账 ¥${net.ankio.ledger.core.Money.display(cents)}")
             }
-            screenshots.cleanup();changed();captureQueue.resume()
+            screenshots.cleanup();RecognitionDiagnostics.cleanupTempFiles(cacheDir);changed();captureQueue.resume()
+            runCatching { net.ankio.ledger.capture.ScreenshotCaptureScheduler.sync(this@LedgerApp) }
             runCatching { net.ankio.ledger.backup.AutoBackupScheduler.sync(this@LedgerApp, cloudBackupSettings.config()) }
         }
     }
@@ -96,6 +98,7 @@ class LedgerApp : Application() {
     }
     val captureQueue by lazy { net.ankio.ledger.capture.PaymentRecognitionQueue(this) }
     val executionLog by lazy { ExecutionLog(this) }
+    val crashSummary by lazy { CrashSummaryStore(this) }
     val channels by lazy { ChannelSettings(this) }
     val shakeRuntime by lazy { net.ankio.ledger.capture.ShakeRuntime(this) }
     val captureHealth by lazy { net.ankio.ledger.capture.CaptureHealth(this) }

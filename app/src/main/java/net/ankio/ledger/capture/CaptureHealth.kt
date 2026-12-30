@@ -70,7 +70,7 @@ class CaptureHealth(private val context:Context) {
         if(blocker in setOf(CaptureBlocker.NONE,CaptureBlocker.DISABLED))return false
         val message=message(blocker)
         prefs.edit().putLong("lastBlockedAt",System.currentTimeMillis()).putString("lastBlockedReason",blocker.name).apply()
-        context.ledger.executionLog.event("ocr","readiness","blocked",JSONObject().put("reason",blocker.name))
+        context.ledger.executionLog.recordRing("ocr","readiness","blocked",JSONObject().put("reason",blocker.name))
         context.ledger.changed()
         val now=SystemClock.elapsedRealtime()
         if(!userTriggered && lastNotice==blocker.name && now-lastNoticeAt<10_000)return true

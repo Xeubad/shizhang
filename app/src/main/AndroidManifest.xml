@@ -10,6 +10,11 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <!-- 可选的应用隐私锁使用系统生物识别 / 锁屏凭据。 -->
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+    <!-- 可选的截屏自动记账：仅在用户主动开启后读取系统 Screenshots 目录的新增截图。 -->
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+    <!-- 重启后重新注册零常驻的 MediaStore JobScheduler 触发器，绝不拉起常驻保活服务。 -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <queries>
         <package android:name="com.tencent.mm" />
         <package android:name="com.eg.android.AlipayGphone" />
@@ -44,6 +49,43 @@
             <intent-filter><action android:name="android.accessibilityservice.AccessibilityService" /></intent-filter>
             <meta-data android:name="android.accessibilityservice" android:resource="@xml/accessibility_service" />
         </service>
+        <!-- 可选的通知自动记账服务：仅在用户主动开启并授予通知使用权后监听微信支付/支付宝/云闪付/银行支付通知。 -->
+        <service android:name=".capture.PaymentNotificationListenerService" android:exported="true"
+            android:label="拾账 · 支付通知记账" android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+        <!-- 零常驻截屏自动记账：由系统 JobScheduler 在新截屏落盘时按需唤醒，识别完立即释放内存。 -->
+        <service android:name=".capture.ScreenshotCaptureJobService" android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+        <receiver android:name=".capture.BootCaptureReceiver" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+        <!-- 可选的系统数字助理一键识屏：零无障碍、零相册权限、零后台常驻。 -->
+        <service android:name=".capture.LedgerVoiceInteractionService" android:exported="true"
+            android:label="拾账 · 助手识屏" android:permission="android.permission.BIND_VOICE_INTERACTION">
+            <meta-data android:name="android.voice_interaction" android:resource="@xml/voice_interaction_service" />
+            <intent-filter>
+                <action android:name="android.service.voice.VoiceInteractionService" />
+            </intent-filter>
+        </service>
+        <service android:name=".capture.LedgerVoiceInteractionSessionService" android:exported="false"
+            android:permission="android.permission.BIND_VOICE_INTERACTION" />
+        <!-- 下拉状态栏快捷磁贴：一键识别当前屏幕或打开选图识别（兼容微信 8.0.81+ 无障碍空树）。 -->
+        <service android:name=".capture.QuickCaptureTileService" android:exported="true"
+            android:label="拾账识图" android:icon="@drawable/ic_shizhang_notification"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+        <activity android:name=".ui.QuickCaptureActivity" android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:excludeFromRecents="true" android:noHistory="true" />
         <!-- targetSdk 34+ 使用 specialUse 必须声明子类型，否则 startForeground 抛 MissingForegroundServiceTypeException。 -->
         <service android:name=".capture.CaptureKeepAliveService" android:exported="false"
             android:foregroundServiceType="specialUse">

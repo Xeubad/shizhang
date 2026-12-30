@@ -103,7 +103,11 @@ class RecognitionTasks(context:Context,private val name:String="recognition.db",
             screenshots.state(imageOwner(id),status)
             if(status !in setOf("CAPTURING","QUEUED","RECOGNIZING"))screenshots.cleanup()
         }
-        if(updated)app?.executionLog?.event("model","task",status,JSONObject().put("taskId",id).put("recordId",recordId))
+        if(updated) {
+            val detail = JSONObject().put("taskId",id).put("recordId",recordId)
+            if (status == "FAILED") app?.executionLog?.recordRing("model","task",status,detail)
+            else app?.executionLog?.event("model","task",status,detail)
+        }
         return updated
     }
     @Synchronized fun prepared(id:Long,image:ByteArray) { storeImage(id,image,"RECOGNIZING","正在识别记账中") }

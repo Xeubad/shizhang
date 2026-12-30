@@ -37,8 +37,7 @@ internal class CaptureProbe : AutoCloseable {
                                 if(cancelled.get())CaptureProbeResult<T>(null,"query_cancelled")
                                 else {
                                     val value=query { cancelled.get() }
-                                    if(cancelled.get())CaptureProbeResult<T>(null,"query_cancelled")
-                                    else CaptureProbeResult(value,if(value==null)"query_empty" else "query_ok")
+                                    CaptureProbeResult(value,if(value==null)"query_empty" else if(cancelled.get())"query_cancelled" else "query_ok")
                                 }
                             } catch(_:Exception) {
                                 CaptureProbeResult<T>(null,"query_error")
@@ -46,7 +45,7 @@ internal class CaptureProbe : AutoCloseable {
                                 occupied.set(false)
                             }
                             if(continuation.isActive && !cancelled.get())continuation.resume(outcome)
-                            else if(!cancelled.get() && outcome.value!=null)runCatching { onLateResult?.invoke() }
+                            else if(outcome.value!=null)runCatching { onLateResult?.invoke() }
                         }
                     } catch(_:Exception) {
                         submitted=false;occupied.set(false)

@@ -74,11 +74,11 @@ open class ScreenCaptureService:AccessibilityService() {
         runCatching { CaptureRuntime.refreshHealth() }
             .onSuccess {
                 runtimeRestoreOutcome="requested:$reason"
-                ledger.executionLog.event("system","capture_service","runtime_restore_requested",
+                ledger.executionLog.recordRing("system","capture_service","runtime_restore_requested",
                     org.json.JSONObject().put("reason",reason).put("attempt",runtimeRestoreAttempts))
             }.onFailure {
                 runtimeRestoreOutcome="failed:${it.javaClass.simpleName}"
-                ledger.executionLog.event("system","capture_service","runtime_restore_failed",
+                ledger.executionLog.recordRing("system","capture_service","runtime_restore_failed",
                     org.json.JSONObject().put("reason",reason).put("errorType",it.javaClass.simpleName))
                 ledger.channels.status("识别运行服务未恢复，请检查后台运行设置");ledger.changed()
             }
@@ -108,7 +108,7 @@ open class ScreenCaptureService:AccessibilityService() {
                     // The permission list can lag service binding. The immediate
                     // resume below may have refused it before the permission list caught up.
                     ledger.captureQueue.resume()
-                    ledger.executionLog.event("system","capture_service","accessibility_reconnected")
+                    ledger.executionLog.recordRing("system","capture_service","accessibility_reconnected")
                     return@launch
                 }
                 delay(250)
@@ -218,6 +218,94 @@ open class ScreenCaptureService:AccessibilityService() {
     fun captureOnShake()=captureOnShake(ShakeTrigger.now())
     internal fun captureOnShake(trigger:ShakeTrigger)=capture(trigger)
     internal fun captureAutomatic(page:PaymentMatch,timing:RecognitionTiming?=null)=capture(ShakeTrigger.now(),page,timing)
+
+    /**
+     * Explicit one-tap screenshot recognition initiated by the user from the Quick Settings tile.
+     * Works even when WeChat 8.0.81+ blanks out the accessibility view tree; still enforces
+     * Android FLAG_SECURE and OCR sensitive-screen checks before saving anything.
+     */
+    fun captureFromTile() {
+        if (current !== this || !ledger.ledgerReady) return
+        if (!busy.compareAndSet(false, true)) {
+            feedback("正在识别上一张账单，请稍候")
+            return
+        }
+        activeAutomatic = false
+        activePackage = "tile"
+        val id = ++requestId
+        val sessionGen = ledger.recognitionSession.generation
+        fun allowed() = requestId == id && current === this && ledger.recognitionSession.generation == sessionGen
+        job = ledger.scope.launch {
+            var task: Long? = null
+            var bitmap: Bitmap? = null
+            var withdraw: (() -> Unit)? = null
+            try {
+                // Wait for the Quick Settings shade collapse animation to complete.
+                delay(420)
+                if (!allowed()) throw CancellationException()
+                withContext(Dispatchers.Main) { banner.removeNow() }
+                val remaining = 400L - (SystemClock.elapsedRealtime() - lastScreenshotAt)
+                if (lastScreenshotAt != 0L && remaining > 0) delay(remaining)
+                if (!allowed()) throw CancellationException()
+                lastScreenshotAt = SystemClock.elapsedRealtime()
+                bitmap = withTimeoutOrNull(4_000) { screenshot(null) }
+                    ?: throw RecognitionException("系统截图响应超时，请检查无障碍状态后重试")
+                if (!allowed()) throw CancellationException()
+                val image = withContext(Dispatchers.Default) { ledger.recognizer.prepareScreenshot(bitmap!!, maxDimension = 1440) }
+                bitmap?.recycle(); bitmap = null
+                if (!allowed()) throw CancellationException()
+                task = ledger.tasks.create(Source.OCR, "tile:screen")
+                ledger.tasks.diagnose(task, "trigger", "quick_settings_tile")
+                ledger.tasks.diagnose(task, "stage", "screenshot")
+                ledger.changed()
+                withdraw = showQueuedFeedback("正在识别当前页…", true, null, automatic = false, taskId = task)
+                val result = processorFactory().processTile(image, task, ::allowed)
+                withdraw?.invoke(); withdraw = null
+                if (!allowed()) throw CancellationException()
+                when (result) {
+                    is net.ankio.ledger.data.IngestResult.Saved -> {
+                        val cents = result.record.bill.amountCents
+                        val display = when {
+                            result.record.state == RecordState.REVIEW -> "金额待核对，请打开账单"
+                            cents != null -> "已记账 ¥${Money.display(cents)}"
+                            else -> "已记账"
+                        }
+                        if (result.record.state == RecordState.POSTED) {
+                            ledger.captureHealth.successful(result.record.id, "tile")
+                        }
+                        showQueuedFeedback(display, false, result.record.id.takeIf { result.record.state == RecordState.POSTED }, automatic = false, taskId = task)
+                    }
+                    net.ankio.ledger.data.IngestResult.DuplicateSkipped -> {
+                        val linked = task.let(ledger.tasks::recordId)?.takeIf { ledger.store.get(it) != null }
+                        val cents = linked?.let(ledger.store::get)?.bill?.amountCents
+                        showQueuedFeedback(if (cents != null) "已记账 ¥${Money.display(cents)}" else "已跳过重复账单", false, linked, automatic = false, taskId = task)
+                    }
+                    is net.ankio.ledger.data.IngestResult.Skipped -> {
+                        feedback(result.message)
+                    }
+                    net.ankio.ledger.data.IngestResult.Ignored -> {
+                        feedback("未识别到账单金额，请在支付成功页或账单详情页重试")
+                    }
+                }
+            } catch (blocked: PrivacyBlocked) {
+                task?.let(ledger.tasks::delete)
+                ledger.executionLog.recordRing("tile", "capture", "privacy_skipped")
+                if (allowed()) feedback(blocked.userMessage)
+            } catch (cancelled: CancellationException) {
+                task?.let { ledger.tasks.update(it, "CANCELLED", "识别已停止，未新增账单"); ledger.changed() }
+            } catch (error: Exception) {
+                val message = (error as? RecognitionException)?.userMessage ?: "获取截图失败，请重试"
+                ledger.executionLog.recordRing("tile", "capture", "failed",
+                    org.json.JSONObject().put("message", message).put("errorType", error.javaClass.simpleName))
+                task?.let { ledger.tasks.update(it, "FAILED", message); ledger.changed() }
+                if (allowed()) feedback(message)
+            } finally {
+                withdraw?.invoke()
+                bitmap?.recycle()
+                if (requestId == id) { busy.set(false); activeAutomatic = null; activePackage = null; job = null }
+            }
+        }
+    }
     private fun capture(trigger:ShakeTrigger,page:PaymentMatch?=null,timing:RecognitionTiming?=null) {
         val automatic=page!=null
         val channel=ChannelSettings.Channel.OCR
@@ -305,7 +393,7 @@ open class ScreenCaptureService:AccessibilityService() {
             } catch(error:Exception) {
                 if(page!=null && !enqueued)paymentMonitor.rejectFrame(page)
                 val message=(error as? RecognitionException)?.userMessage?:"获取截图失败，请在账单详情页重试"
-                ledger.executionLog.event(if(automatic)"payment_auto" else channel.key,"capture","failed",org.json.JSONObject().put("message",message).put("errorType",error.javaClass.simpleName))
+                ledger.executionLog.recordRing(if(automatic)"payment_auto" else channel.key,"capture","failed",org.json.JSONObject().put("message",message).put("errorType",error.javaClass.simpleName))
                 task?.let {
                     ledger.tasks.diagnose(it,"window",observations.joinToString(" → "))
                     ledger.tasks.diagnose(it,"window_details",windowDetails.toList().takeLast(2).joinToString(" | "))

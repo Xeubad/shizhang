@@ -80,6 +80,12 @@ class ChannelSettings(private val context: Context) {
                 .putBoolean("automatic_enabled", false).commit()
         } catch (error: Exception) {
             android.util.Log.w("ChannelSettings", "恢复后写入采集开关失败", error)
+            (context.applicationContext as? net.ankio.ledger.LedgerApp)?.executionLog?.recordRing(
+                "system",
+                "channels",
+                "restore_pause_failed",
+                org.json.JSONObject().put("errorType", error.javaClass.simpleName)
+            )
             false
         }
         val app = context.applicationContext as? net.ankio.ledger.LedgerApp ?: return paused
@@ -89,6 +95,12 @@ class ChannelSettings(private val context: Context) {
             app.captureQueue.cancelAll()
         } catch (error: Exception) {
             android.util.Log.w("ChannelSettings", "恢复后清理待识别任务失败", error)
+            app.executionLog.recordRing(
+                "system",
+                "channels",
+                "restore_queue_cancel_failed",
+                org.json.JSONObject().put("errorType", error.javaClass.simpleName)
+            )
             return false
         }
         return paused
@@ -125,12 +137,67 @@ class ChannelSettings(private val context: Context) {
         setAutoPackage("com.tencent.mm",enabled)
         setAutomaticEnabled(enabled)
     }
+    fun notificationAutoEnabled(): Boolean =
+        gate.ticket() != null && preferences.getBoolean("notification_auto_enabled", false)
+
+    fun setNotificationAutoEnabled(enabled: Boolean) = edit {
+        preferences.edit().putBoolean("notification_auto_enabled", enabled).apply()
+        (context.applicationContext as? LedgerApp)?.executionLog?.recordRing(
+            "notification_auto", "switch", if (enabled) "enabled" else "disabled"
+        )
+    }
+
+    fun notificationListenerPermitted(): Boolean {
+        val enabledListeners = runCatching {
+            android.provider.Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners")
+        }.getOrNull().orEmpty()
+        if (enabledListeners.isBlank()) return false
+        val target = ComponentName(context, PaymentNotificationListenerService::class.java)
+        return enabledListeners.split(':').any { raw ->
+            ComponentName.unflattenFromString(raw.trim()) == target
+        }
+    }
+
+    fun screenshotWatchEnabled(): Boolean =
+        gate.ticket() != null && preferences.getBoolean("screenshot_watch_enabled", false)
+
+    fun setScreenshotWatchEnabled(enabled: Boolean) = edit {
+        preferences.edit().putBoolean("screenshot_watch_enabled", enabled).apply()
+        (context.applicationContext as? LedgerApp)?.executionLog?.recordRing(
+            "screenshot_watch", "switch", if (enabled) "enabled" else "disabled"
+        )
+    }
+
+    fun screenshotWatchLastId(): Long = preferences.getLong("screenshot_watch_last_id", -1L)
+
+    fun setScreenshotWatchLastId(id: Long) = edit {
+        preferences.edit().putLong("screenshot_watch_last_id", id).apply()
+    }
+
+    fun mediaImagesPermitted(): Boolean {
+        val permission = if (android.os.Build.VERSION.SDK_INT >= 33) {
+            android.Manifest.permission.READ_MEDIA_IMAGES
+        } else {
+            android.Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+        return context.checkSelfPermission(permission) == android.content.pm.PackageManager.PERMISSION_GRANTED
+    }
+
+    /** 一键关闭旧版无障碍自动识别与常驻摇一摇传感器，立即释放前台保活服务与传感器资源。 */
+    fun disableLegacyAccessibilityChannels() = edit {
+        set(Channel.OCR, false)
+        setAutomaticEnabled(false)
+        selectedAutoPackages().forEach { setAutoPackage(it, false) }
+        (context.applicationContext as? LedgerApp)?.executionLog?.recordRing(
+            "system", "channels", "legacy_accessibility_disabled"
+        )
+    }
     fun enabled(channel: Channel): Boolean = channel == Channel.OCR && gate.ticket() != null && preferences.getBoolean(channel.key, false)
     fun set(channel: Channel, enabled: Boolean) = edit {
         if(channel!=Channel.OCR) { preferences.edit().remove(channel.key).apply();return@edit }
         generations[channel] = (generations[channel] ?: 0L) + 1
         preferences.edit().putBoolean(channel.key, enabled).apply()
-        (context.applicationContext as? net.ankio.ledger.LedgerApp)?.executionLog?.event(channel.key,"switch",if(enabled)"enabled" else "disabled")
+        (context.applicationContext as? net.ankio.ledger.LedgerApp)?.executionLog?.recordRing(channel.key,"switch",if(enabled)"enabled" else "disabled")
     }
     fun generation(channel: Channel): Long = pauseGeneration.get() + (generations[channel] ?: 0L)
     fun status(message: String) = edit { preferences.edit().putString("last_status", message).apply() }

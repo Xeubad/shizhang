@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- 只向系统安装器临时开放更新包目录，不共享账本、截图或其它缓存。 -->
+    <!-- 仅按用途开放临时目录：updates 用于 APK 更新安装，diagnostics 用于用户主动分享脱敏诊断包，绝不共享账本或截图。 -->
     <cache-path name="updates" path="updates/" />
+    <cache-path name="diagnostics" path="diagnostics/" />
 </paths>

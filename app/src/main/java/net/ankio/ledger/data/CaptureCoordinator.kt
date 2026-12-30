@@ -17,7 +17,8 @@ class CaptureCoordinator(context: Context) {
             synchronized(app.store) {
                 if (!MigrationGate.process.valid(ticket) || !allowed()) IngestResult.Ignored
                 else {
-                    val defaultCategory = if (automatic && capture.source == Source.OCR) app.channels.defaultCategory(capture.origin) else null
+                    val defaultCategory = if (automatic && (capture.source == Source.OCR || capture.source == Source.NOTIFICATION))
+                        app.channels.defaultCategory(capture.origin) else null
                     app.store.ingest(capture.copy(text = capture.text.take(32_768)), bill, eventKey=eventKey,
                         screenshot=screenshot, merchantIcon=merchantIcon, requireReview=requireReview, defaultCategory=defaultCategory).also {
                         if (it is IngestResult.Saved || it == IngestResult.DuplicateSkipped && merchantIcon!=null) app.changed()

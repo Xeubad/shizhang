@@ -333,6 +333,10 @@ class LedgerWebBridge(private val activity: MainActivity) {
         JSONObject().put("ok", true).put("version", BuildConfig.VERSION_NAME)
             .put("channels", channels)
             .put("automatic", JSONObject().put("enabled", app.channels.automaticEnabled()).put("applications", applications))
+            .put("notificationAuto", net.ankio.ledger.capture.PaymentNotificationListenerService.diagnostics(app))
+            .put("screenshotWatch", net.ankio.ledger.capture.ScreenshotCaptureJobService.diagnostics(app))
+            .put("voiceAssistant", net.ankio.ledger.capture.LedgerVoiceInteractionService.diagnostics(app))
+            .put("quickTileSupported", android.os.Build.VERSION.SDK_INT >= 33)
             .put("captureHealth", app.captureHealth.snapshot())
             .put("automationRunning", net.ankio.ledger.capture.CaptureRuntime.running && net.ankio.ledger.capture.ScreenCaptureService.current != null)
             .put("wechatAutoConsented", app.channels.wechatAutoConsented())
@@ -560,6 +564,10 @@ class LedgerWebBridge(private val activity: MainActivity) {
             .put("automationRunning", net.ankio.ledger.capture.CaptureRuntime.running && net.ankio.ledger.capture.ScreenCaptureService.current != null)
             .put("wechatAutoConsented",app.channels.wechatAutoConsented())
             .put("automatic",JSONObject().put("enabled",app.channels.automaticEnabled()).put("applications",applications))
+            .put("notificationAuto",net.ankio.ledger.capture.PaymentNotificationListenerService.diagnostics(app))
+            .put("screenshotWatch",net.ankio.ledger.capture.ScreenshotCaptureJobService.diagnostics(app))
+            .put("voiceAssistant",net.ankio.ledger.capture.LedgerVoiceInteractionService.diagnostics(app))
+            .put("quickTileSupported",android.os.Build.VERSION.SDK_INT >= 33)
             .put("screenshotStorage",app.screenshots.stats())
             .put("monthlyBudgetCents",app.monthlyBudget.cents())
             .put("categoryBudgets", app.monthlyBudget.snapshot())
@@ -1260,6 +1268,68 @@ class LedgerWebBridge(private val activity: MainActivity) {
     fun repairCapture()=onMain { activity.repairCapture() }
 
     @JavascriptInterface
+    fun setNotificationAuto(enabled: Boolean) = onMain {
+        if (enabled && !app.channels.notificationListenerPermitted()) {
+            MintDialog.confirm(
+                activity,
+                "开启支付通知自动记账？",
+                "仅解析微信支付、支付宝、云闪付及主流银行 App 的支付通知以提取金额与商户，不读取普通聊天内容，数据完全留在本机，无需无障碍且待机零耗电。\n\n请在接下来的系统设置中允许「拾账 · 支付通知记账」的通知使用权。",
+                "去授权",
+            ) {
+                app.channels.setNotificationAutoEnabled(true)
+                app.changed()
+                activity.openNotificationAccessSettings()
+            }
+        } else {
+            app.channels.setNotificationAutoEnabled(enabled)
+            app.changed()
+            if (enabled) activity.message("已开启支付通知自动记账")
+            else activity.message("已关闭支付通知自动记账")
+        }
+    }
+
+    @JavascriptInterface
+    fun openNotificationAccessSettings() = onMain { activity.openNotificationAccessSettings() }
+
+    @JavascriptInterface
+    fun setScreenshotWatch(enabled: Boolean) = onMain {
+        if (enabled && !app.channels.mediaImagesPermitted()) {
+            MintDialog.confirm(
+                activity,
+                "开启截屏自动记账？",
+                "无需无障碍权限，不挂常驻后台服务。支付后使用系统三指下滑或按键截屏，拾账将由系统按需唤醒，在本地识别单笔支付账单并保留凭证与商户图标；普通聊天/网页截屏与密码页会静默跳过，不上传任何图片。",
+                "授予图片权限",
+            ) {
+                app.channels.setScreenshotWatchEnabled(true)
+                app.changed()
+                activity.requestMediaImagesPermission()
+            }
+        } else {
+            app.channels.setScreenshotWatchEnabled(enabled)
+            if (enabled) {
+                net.ankio.ledger.capture.ScreenshotCaptureScheduler.sync(app)
+                activity.message("已开启截屏自动记账：支付后系统截屏即可自动识图")
+            } else {
+                net.ankio.ledger.capture.ScreenshotCaptureScheduler.cancel(app)
+                activity.message("已关闭截屏自动记账")
+            }
+            app.changed()
+        }
+    }
+
+    @JavascriptInterface
+    fun requestMediaImagesPermission() = onMain { activity.requestMediaImagesPermission() }
+
+    @JavascriptInterface
+    fun openAssistantSettings() = onMain { activity.openAssistantSettings() }
+
+    @JavascriptInterface
+    fun disableLegacyAccessibility() = onMain { activity.disableLegacyAccessibility() }
+
+    @JavascriptInterface
+    fun requestAddQuickCaptureTile() = onMain { activity.requestAddQuickCaptureTile() }
+
+    @JavascriptInterface
     fun setAutomaticEnabled(enabled:Boolean)=onMain {
         if(enabled) {
             if(app.channels.selectedAutoPackages().isEmpty()) { activity.message("请先选择至少一个允许自动识别的应用");return@onMain }
@@ -1473,6 +1543,9 @@ class LedgerWebBridge(private val activity: MainActivity) {
 
     @JavascriptInterface
     fun privacyFrom(json:String) = withPageOrigin(json) { bounds,radius -> activity.privacy(bounds,radius) }
+
+    @JavascriptInterface
+    fun openDiagnostics() = onMain { activity.showDiagnostics() }
 
     @JavascriptInterface
     fun shakeStatus()=onMain { activity.showShakeStatus() }

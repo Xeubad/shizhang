@@ -15,6 +15,9 @@ object CapturePrivacy {
     fun sensitive(page:PaymentPage):Boolean = page.editable || sensitiveActivity.containsMatchIn(page.activity) ||
         page.texts.any { text -> sensitiveLabels.any(text::contains) }
 
+    /** Text-only privacy check for explicit tile screenshots before saving any bill or pixel copy. */
+    fun sensitiveText(raw: String): Boolean = raw.isNotBlank() && sensitiveLabels.any(raw::contains)
+
     fun manualAllowed(page:PaymentPage):Boolean {
         if(!manualPackageAllowed(page.packageName) || sensitive(page))return false
         // A genuinely unreadable shared container can also be an authentication screen.

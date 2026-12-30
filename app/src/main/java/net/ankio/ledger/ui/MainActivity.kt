@@ -110,6 +110,7 @@ class MainActivity : Activity() {
     private var pendingCaptureRepair=false
     private var pendingRecordId:Long?=null
     private var pendingOpenManual=false
+    private var pendingOpenImagePicker=false
     private var lockOverlay: View? = null
     private var lockUnlockedAt = 0L
     private var backgroundedAt = 0L
@@ -154,6 +155,7 @@ class MainActivity : Activity() {
         shareFlow = shareTaskId != null
         pendingCaptureRepair=intent.action==net.ankio.ledger.capture.CaptureHealth.REPAIR
         pendingOpenManual = savedInstanceState == null && intent.action == OPEN_MANUAL
+        pendingOpenImagePicker = savedInstanceState == null && intent.action == OPEN_IMAGE_PICKER
         pendingRecordId=savedInstanceState?.getLong("pendingRecordId",0)?.takeIf { it>0 }
             ?:intent.takeIf { it.action==OPEN_RECORD }?.getLongExtra("recordId",0)?.takeIf { it>0 }
         // 分享进来的图片要在 URI 授权失效前立即开始识别，因此放在 onCreate 早期。
@@ -239,6 +241,7 @@ class MainActivity : Activity() {
                     resumeCaptureRepair()
                     openPendingRecord()
                     openPendingManual()
+                    openPendingImagePicker()
                 }
             }
         }
@@ -474,6 +477,7 @@ class MainActivity : Activity() {
         popupActive = true
         // Restore a previously enabled listener after an update/process stop. No new consent.
         captureRestoreResumed=true;restoreEnabledCapture(++captureRestoreEpoch)
+        runCatching { net.ankio.ledger.capture.ScreenshotCaptureScheduler.sync(this) }
         if(ledger.executionLog.active())ledger.executionLog.event("system","permissions","activity_resumed",net.ankio.ledger.data.RecognitionDiagnostics.permissions(ledger))
         pendingChannel?.let { channel ->
             pendingChannel = null
@@ -494,6 +498,7 @@ class MainActivity : Activity() {
         if(intent.action==net.ankio.ledger.capture.CaptureHealth.REPAIR) { pendingCaptureRepair=true;resumeCaptureRepair() }
         if(intent.action==OPEN_RECORD) { pendingRecordId=intent.getLongExtra("recordId",0).takeIf { it>0 };openPendingRecord() }
         if(intent.action==OPEN_MANUAL) { pendingOpenManual=true;openPendingManual() }
+        if(intent.action==OPEN_IMAGE_PICKER) { pendingOpenImagePicker=true;openPendingImagePicker() }
         consumeSharedImage(intent)
     }
 
@@ -569,6 +574,71 @@ class MainActivity : Activity() {
         if(!ready || !pendingOpenManual) return
         pendingOpenManual = false
         dispatch("navigate", JSONObject.quote("manual"))
+    }
+    private fun openPendingImagePicker() {
+        if(!ready || !pendingOpenImagePicker) return
+        pendingOpenImagePicker = false
+        importImage()
+    }
+    internal fun openNotificationAccessSettings() {
+        try {
+            startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+        } catch (_: Exception) {
+            message("无法打开通知使用权设置，请在系统设置中搜索「通知使用权」开启拾账")
+        }
+    }
+    internal fun requestMediaImagesPermission() {
+        val permission = if (Build.VERSION.SDK_INT >= 33) {
+            android.Manifest.permission.READ_MEDIA_IMAGES
+        } else {
+            android.Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+        if (checkSelfPermission(permission) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            net.ankio.ledger.capture.ScreenshotCaptureScheduler.sync(this)
+            refresh()
+            return
+        }
+        requestPermissions(arrayOf(permission), MEDIA_IMAGES_REQUEST)
+    }
+    internal fun openAssistantSettings() {
+        val intents = listOf(
+            Intent(Settings.ACTION_VOICE_INPUT_SETTINGS),
+            Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS),
+        )
+        for (intent in intents) {
+            if (runCatching { startActivity(intent) }.isSuccess) return
+        }
+        message("请在系统设置中搜索「默认数字助理应用」，选择「拾账」")
+    }
+    internal fun disableLegacyAccessibility() {
+        ledger.channels.disableLegacyAccessibilityChannels()
+        CaptureRuntime.refreshHealth()
+        ledger.changed()
+        refresh()
+        message("已停用旧版无障碍与常驻摇一摇，已释放后台保活资源")
+    }
+    internal fun requestAddQuickCaptureTile() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            val manager = getSystemService(android.app.StatusBarManager::class.java)
+            if (manager != null) {
+                val component = android.content.ComponentName(this, net.ankio.ledger.capture.QuickCaptureTileService::class.java)
+                val icon = android.graphics.drawable.Icon.createWithResource(this, R.drawable.ic_shizhang_notification)
+                runCatching {
+                    manager.requestAddTileService(component, "拾账识图", icon, mainExecutor) { result ->
+                        when (result) {
+                            android.app.StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED ->
+                                message("已添加「拾账识图」磁贴到控制中心")
+                            android.app.StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED ->
+                                message("控制中心已有「拾账识图」磁贴，下拉即可使用")
+                            else ->
+                                message("可下拉控制中心 → 编辑磁贴，手动添加「拾账识图」")
+                        }
+                    }
+                    return
+                }
+            }
+        }
+        message("请下拉控制中心 → 编辑快捷开关，添加「拾账识图」")
     }
     internal fun applyPrivacyWindowFlags() {
         runOnUiThread {
@@ -902,8 +972,80 @@ class MainActivity : Activity() {
     }
     private fun exportDiagnostics() { startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
         type="application/json";addCategory(Intent.CATEGORY_OPENABLE)
-        putExtra(Intent.EXTRA_TITLE,"拾账识别诊断-${java.time.LocalDate.now()}.json")
+        putExtra(Intent.EXTRA_TITLE,net.ankio.ledger.data.DiagnosticExportMeta.fileName(BuildConfig.VERSION_NAME))
     }, DIAGNOSTICS_REQUEST) }
+    private fun shareDiagnostics() {
+        uiScope.launch {
+            try {
+                val file = withContext(Dispatchers.IO) {
+                    net.ankio.ledger.data.RecognitionDiagnostics.writeShareFile(ledger)
+                }
+                val uri = androidx.core.content.FileProvider.getUriForFile(
+                    this@MainActivity,
+                    "$packageName.updates",
+                    file
+                )
+                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "application/json"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    putExtra(Intent.EXTRA_SUBJECT, file.name)
+                    clipData = android.content.ClipData.newRawUri(file.name, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                startActivity(Intent.createChooser(shareIntent, "分享拾账诊断包"))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                message("分享诊断包失败，可改用「保存到本机」")
+            }
+        }
+    }
+    private fun showDiagnosticsPreview() {
+        uiScope.launch {
+            val encoded = try {
+                withContext(Dispatchers.IO) { net.ankio.ledger.data.RecognitionDiagnostics.encodeReport(ledger) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                message("生成诊断预览失败")
+                return@launch
+            }
+            if (isFinishing || isDestroyed) return@launch
+            val sheet = MintDialog(this@MainActivity, "诊断包内容预览", "导出前可核对，绝不含账单、截图和密钥")
+            sheet.content.addView(
+                sheet.text(
+                    net.ankio.ledger.data.DiagnosticExportMeta.buildPrivacyChecklist(
+                        sizeBytes = encoded.sizeBytes,
+                        ringCount = encoded.ringEventCount,
+                        debugCount = encoded.debugEventCount,
+                        attemptCount = encoded.attemptCount,
+                        hasCrash = encoded.hasCrash,
+                        redactedFields = encoded.redactedFields,
+                    ),
+                    13,
+                    MintDialog.INK
+                ).apply {
+                    background = sheet.shape(MintDialog.PALE, 12)
+                    setPadding(sheet.dp(12), sheet.dp(10), sheet.dp(12), sheet.dp(10))
+                }
+            )
+            sheet.label("脱敏 JSON 预览")
+            val snippet = if (encoded.json.length > 6_000) {
+                encoded.json.take(6_000) + "\n…（完整内容约 ${net.ankio.ledger.data.DiagnosticExportMeta.formatByteSize(encoded.sizeBytes)}，将在分享或保存时导出）"
+            } else {
+                encoded.json
+            }
+            sheet.content.addView(sheet.text(snippet, 11, MintDialog.MUTED).apply {
+                typeface = android.graphics.Typeface.MONOSPACE
+                setTextIsSelectable(true)
+                setPadding(sheet.dp(4), sheet.dp(4), sheet.dp(4), sheet.dp(8))
+            })
+            sheet.action("分享诊断包", true) { sheet.dismiss(); shareDiagnostics() }
+            sheet.action("保存到本机") { sheet.dismiss(); exportDiagnostics() }
+            sheet.action("返回诊断页") { sheet.dismiss(); showDiagnostics() }
+            sheet.show()
+        }
+    }
     fun restoreBackup() = restoreBackup(null)
 
     internal fun restoreBackup(requestId: String?) = pickBackup(BackupPickerKind.RESTORE, requestId)
@@ -1315,7 +1457,7 @@ class MainActivity : Activity() {
                     withContext(Dispatchers.IO) {
                         val json=net.ankio.ledger.data.RecognitionDiagnostics.encode(ledger)
                         (contentResolver.openOutputStream(uri,"wt")?:error("无法写入")).use { it.write(json.toByteArray(Charsets.UTF_8)) }
-                    };message("诊断已导出，含限时调试采集的脱敏交易消息，不含截图和密钥")
+                    };message("诊断包已保存，仅含设备状态与技术事件，不含账单、截图和密钥")
                 } catch(cancelled:CancellationException) { throw cancelled }
                 catch(_:Exception) { message("诊断导出失败，请检查文件位置") }
             }
@@ -1471,7 +1613,17 @@ class MainActivity : Activity() {
     }
     internal fun showDiagnostics() {
         val snapshot=ledger.executionLog.snapshot()
+        val ringSnapshot=ledger.executionLog.ringSnapshot()
+        val crash=ledger.crashSummary.read()
         val active=snapshot.optBoolean("active")
+        val remainingMs=ledger.executionLog.remainingMs()
+        val debugEvents=snapshot.getJSONArray("events")
+        val ringEvents=ringSnapshot.getJSONArray("events")
+        var recentFailures=0
+        for(index in 0 until ringEvents.length()) {
+            val outcome=ringEvents.optJSONObject(index)?.optString("outcome","").orEmpty().lowercase(java.util.Locale.ROOT)
+            if("fail" in outcome || "blocked" in outcome)recentFailures++
+        }
         val service=net.ankio.ledger.capture.ScreenCaptureService.current
         val diag=service?.paymentDiagnostics()
         val probe=diag?.optJSONObject("probe")
@@ -1479,6 +1631,22 @@ class MainActivity : Activity() {
         val connected=service!=null
         val running=net.ankio.ledger.capture.CaptureRuntime.running
         val selected=ledger.channels.selectedAutoPackages().joinToString(",").ifBlank { "无" }
+        val healthHeadline=net.ankio.ledger.data.DiagnosticExportMeta.buildHealthHeadline(
+            net.ankio.ledger.data.DiagnosticExportMeta.HealthInput(
+                versionName = BuildConfig.VERSION_NAME,
+                captureEnabled = ledger.channels.captureEnabled(),
+                permitted = permitted,
+                connected = connected,
+                running = running,
+                hasCrash = crash != null,
+                crashClass = crash?.optString("exceptionClass"),
+                ringEventCount = ringEvents.length(),
+                recentFailureCount = recentFailures,
+                debugActive = active,
+                debugRemainingMs = remainingMs,
+                debugEventCount = debugEvents.length(),
+            )
+        )
         val summaryText=buildString {
             appendLine("版本：${BuildConfig.VERSION_NAME} | 授权：$permitted | 连接：$connected | 运行：$running")
             appendLine("已选应用：$selected | 缓存：${diag?.optString("cacheMode","未连接") ?: "未连接"}")
@@ -1487,31 +1655,48 @@ class MainActivity : Activity() {
             appendLine("最近Activity：${diag?.optString("lastActivity","").orEmpty().ifBlank { "无" }}")
             appendLine("探测阶段：${probe?.optString("stage","").orEmpty().ifBlank { "无" }} | 结果：${diag?.optString("outcome","").orEmpty().ifBlank { "无" }}")
             appendLine("规则原因：${diag?.optString("detectorReason","").orEmpty().ifBlank { "无" }}")
-            append("节点数：${probe?.optInt("nodes",0) ?: 0} | 文本数：${probe?.optInt("textCount",0) ?: 0} | 限制：${probe?.optString("limit","无").orEmpty().ifBlank { "无" }}")
+            appendLine("节点数：${probe?.optInt("nodes",0) ?: 0} | 文本数：${probe?.optInt("textCount",0) ?: 0} | 限制：${probe?.optString("limit","无").orEmpty().ifBlank { "无" }}")
+            append("常驻记录：${ringEvents.length()} 条 | 调试事件：${debugEvents.length()} 条 | 近期崩溃：${if (crash != null) "有（${crash.optString("exceptionClass","").substringAfterLast('.')}）" else "无"}")
         }
-        val sheet=MintDialog(this,"调试与诊断",if(active)"限时调试正在记录 · 最多 15 分钟" else "调试记录未开启")
+        val subtitle=if(active)"限时深度调试进行中 · 剩余 ${net.ankio.ledger.data.DiagnosticExportMeta.formatRemaining(remainingMs)}"
+            else "常驻轻记录已开启 · 偶发失败无需重新复现"
+        val sheet=MintDialog(this,"调试与诊断",subtitle)
+        sheet.content.addView(sheet.text(healthHeadline,14,MintDialog.INK,true).apply {
+            background=sheet.shape(MintDialog.PALE,12)
+            setPadding(sheet.dp(12),sheet.dp(10),sheet.dp(12),sheet.dp(10))
+        })
+        sheet.action("分享诊断包",true) { sheet.dismiss();shareDiagnostics() }
+        sheet.action("保存到本机") { sheet.dismiss();exportDiagnostics() }
+        sheet.action("查看包含的内容") { sheet.dismiss();showDiagnosticsPreview() }
         sheet.label("实时监听状态摘要")
         sheet.content.addView(sheet.text(summaryText,12,MintDialog.INK).apply {
             setTextIsSelectable(true)
-            setPadding(0,sheet.dp(2),0,sheet.dp(8))
+            setPadding(0,sheet.dp(2),0,sheet.dp(6))
         })
-        sheet.action("复制诊断摘要",true) {
+        sheet.action("复制诊断摘要") {
             val clipboard=getSystemService(android.content.ClipboardManager::class.java)
             clipboard.setPrimaryClip(android.content.ClipData.newPlainText("拾账诊断摘要",summaryText))
             message("已复制诊断摘要")
         }
-        sheet.content.addView(sheet.text("记录应用选择、功能开关、服务连接、支付页面候选匹配或跳过原因、截图和识别任务的执行状态。小米自启动、后台锁为手动确认项，无法由应用可靠检测。\n\n仅保存技术状态，不采集普通聊天、验证码或截图。日志只在本机保存，最多 300 条，15 分钟后停止采集，超过一天的内容在下次打开或导出时清理。",14,MintDialog.MUTED))
-        sheet.label("使用步骤")
-        sheet.content.addView(sheet.text("1 · 开启 15 分钟调试\n2 · 在微信 / 支付宝完成一笔交易，或复现摇一摇问题\n3 · 回到这里停止记录，导出诊断文件",14,MintDialog.INK))
-        sheet.label("当前已记录 ${snapshot.getJSONArray("events").length()} 条执行事件")
+        sheet.label("深度调试（15 分钟）")
+        sheet.content.addView(sheet.text(
+            "应用平时会自动在本地保留最近 24 小时内最多 ${net.ankio.ledger.data.ExecutionLog.MAX_RING_EVENTS} 条关键状态与失败记录，以及最近一次脱敏崩溃摘要；仅当常规诊断包不足以定位支付页触发问题时，再开启 15 分钟深度调试。\n\n仅保存技术状态，绝不采集账单金额、商户、截图、聊天内容或密钥，且不会自动上传。小米自启动、后台锁为手动确认项，无法由应用可靠检测。",
+            13,
+            MintDialog.MUTED
+        ))
+        sheet.label("当前已记录：常驻 ${ringEvents.length()} 条 · 深度调试 ${debugEvents.length()} 条${if (crash != null) " · 崩溃 1 条" else ""}")
         if(active)sheet.action("停止调试记录") { ledger.executionLog.stop();sheet.dismiss();showDiagnostics() }
         else sheet.action("开启 15 分钟调试") {
             ledger.executionLog.start()
             ledger.executionLog.event("system","permissions","session_start",net.ankio.ledger.data.RecognitionDiagnostics.permissions(ledger))
-            sheet.dismiss();message("调试已开启，请复现问题后导出诊断")
+            sheet.dismiss();message("调试已开启，复现问题后回来点击「分享诊断包」即可")
         }
-        sheet.action("导出完整诊断文件") { sheet.dismiss();exportDiagnostics() }
-        sheet.action("清空调试日志") { ledger.executionLog.clear();sheet.dismiss();message("调试已停止，日志已清空") }
+        sheet.action("清空调试日志") {
+            ledger.executionLog.clear()
+            ledger.crashSummary.clear()
+            net.ankio.ledger.data.RecognitionDiagnostics.cleanupTempFiles(cacheDir)
+            sheet.dismiss();message("调试已停止，本机日志与崩溃摘要已清空")
+        }
         sheet.action("关闭") { sheet.dismiss() };sheet.show()
     }
     internal fun forkUpdateOnline(): Boolean = forkUpdate.online
@@ -1532,6 +1717,7 @@ class MainActivity : Activity() {
         val sheet=MintDialog(this,"拾账","少点手动，收支有谱 · ${BuildConfig.VERSION_NAME}",closable=false)
         sheet.content.addView(sheet.text("本地优先的自动记账工具，识别、截图与账本均保存在本机。版本更新与发行说明请在「版本更新」中查看。",14,MintDialog.INK))
         var afterDismiss:(()->Unit)?=null
+        sheet.action("调试与诊断") { afterDismiss={ showDiagnostics() };sheet.dismiss() }
         sheet.action("许可与第三方声明") { afterDismiss={ showLicenses() };sheet.dismiss() }
         sheet.onPageDismiss { if(!isFinishing&&!isDestroyed)afterDismiss?.invoke() }
         sheet.showEmbedded(this,origin,originRadius,"about-page")
@@ -1568,8 +1754,22 @@ class MainActivity : Activity() {
         sheet.showEmbedded(this,null,pageTag="third-party-notices-page")
     }
     override fun onRequestPermissionsResult(requestCode:Int,permissions:Array<out String>,grantResults:IntArray) {
-        super.onRequestPermissionsResult(requestCode,permissions,grantResults); refresh()
+        super.onRequestPermissionsResult(requestCode,permissions,grantResults)
+        if (requestCode == MEDIA_IMAGES_REQUEST) {
+            val granted = grantResults.isNotEmpty() && grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED
+            if (granted && ledger.channels.screenshotWatchEnabled()) {
+                net.ankio.ledger.capture.ScreenshotCaptureScheduler.sync(this)
+                ledger.changed()
+                message("截屏自动记账已就绪：支付后三指截屏即可自动识图入账")
+            } else if (!granted) {
+                ledger.channels.setScreenshotWatchEnabled(false)
+                net.ankio.ledger.capture.ScreenshotCaptureScheduler.cancel(this)
+                ledger.changed()
+                message("未授予图片读取权限，截屏自动记账未开启")
+            }
+        }
+        refresh()
         if(permissionSetup.active)permissionSetup.resume()
     }
-    companion object { const val OPEN_RECORD="net.ankio.ledger.OPEN_RECORD"; const val OPEN_MANUAL="asia.xeu.shizhang.OPEN_MANUAL"; const val IMAGE_REQUEST=10; const val EXPORT_REQUEST=11; const val RESTORE_REQUEST=12; const val DIAGNOSTICS_REQUEST=13;const val CSV_GENERAL_REQUEST=14;const val CSV_QIANJI_REQUEST=15;const val CSV_IMPORT_REQUEST=16;const val CSV_PREPARED_REQUEST=18 }
+    companion object { const val OPEN_RECORD="net.ankio.ledger.OPEN_RECORD"; const val OPEN_MANUAL="asia.xeu.shizhang.OPEN_MANUAL"; const val OPEN_IMAGE_PICKER="asia.xeu.shizhang.OPEN_IMAGE_PICKER"; const val IMAGE_REQUEST=10; const val EXPORT_REQUEST=11; const val RESTORE_REQUEST=12; const val DIAGNOSTICS_REQUEST=13;const val CSV_GENERAL_REQUEST=14;const val CSV_QIANJI_REQUEST=15;const val CSV_IMPORT_REQUEST=16;const val CSV_PREPARED_REQUEST=18;const val MEDIA_IMAGES_REQUEST=19 }
 }

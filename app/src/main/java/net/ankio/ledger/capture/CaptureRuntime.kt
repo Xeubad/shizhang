@@ -59,7 +59,7 @@ class CaptureRuntime private constructor(private val service:ScreenCaptureServic
         running=app.channels.captureEnabled()
         if(!running)stop()
         else {
-            if(!wasRunning)app.executionLog.event("system","capture_service","accessibility_runtime_started")
+            if(!wasRunning)app.executionLog.recordRing("system","capture_service","accessibility_runtime_started")
             // 识别启用期间挂前台服务，和无障碍连接同生命周期。
             CaptureKeepAliveService.start(service)
             app.captureHealth.clearNotice();service.checkPaymentPages();app.captureQueue.resume()
@@ -85,12 +85,14 @@ class CaptureRuntime private constructor(private val service:ScreenCaptureServic
             val sensor=sensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
             if(sensor!=null) {
                 val thread=HandlerThread("ledger-shake-sensor").also { it.start();sensorThread=it }
-                registered=sensors.registerListener(this,sensor,SensorManager.SENSOR_DELAY_GAME,0,Handler(thread.looper))
+                // 摇一摇判定需要 700ms 内 3 次 ≥120ms 间隔的峰值；SENSOR_DELAY_UI (~16Hz) 配合 150ms
+                // 硬件 FIFO 批处理可保持同等灵敏度，同时将 CPU 唤醒频率降低约 85%。
+                registered=sensors.registerListener(this,sensor,SensorManager.SENSOR_DELAY_UI,150_000,Handler(thread.looper))
                 if(registered)app.shakeRuntime.started() else {thread.quitSafely();sensorThread=null}
             }
             if(recovery) {
                 recoveryCount++;lastRecoveryAt=System.currentTimeMillis()
-                app.executionLog.event("ocr","sensor","listener_recovery",app.shakeRuntime.snapshot())
+                app.executionLog.recordRing("ocr","sensor","listener_recovery",app.shakeRuntime.snapshot())
             }
             app.changed()
         }
@@ -145,7 +147,7 @@ class CaptureRuntime private constructor(private val service:ScreenCaptureServic
         if(instance===this)instance=null
     }
     companion object {
-        private const val HEALTH_INTERVAL=5_000L
+        private const val HEALTH_INTERVAL=15_000L
         private const val MAX_RETRY_INTERVAL=60_000L
         @Volatile var running=false;private set
         @Volatile internal var instance:CaptureRuntime?=null;private set

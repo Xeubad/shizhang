@@ -93,11 +93,44 @@ class ExecutionLogTest {
         val reopened=ExecutionLog(app,java.io.File(log.readableDatabase.path).name)
         try { assertEquals(ExecutionLog.MAX_EVENTS,reopened.snapshot().getJSONArray("events").length()) } finally { reopened.close() }
     }
+    @Test fun ringBufferRecordsAlwaysIsBoundedExpiresAndClears()=logTest { log,advance ->
+        assertFalse(log.active())
+        repeat(ExecutionLog.MAX_RING_EVENTS + 15) {
+            log.recordRing("model","queue","failed-$it",JSONObject().put("idx",it))
+        }
+        // Inactive debug session keeps events empty while ringBuffer holds the bounded tail.
+        assertEquals(0,log.snapshot().getJSONArray("events").length())
+        val ring=log.ringSnapshot().getJSONArray("events")
+        assertEquals(ExecutionLog.MAX_RING_EVENTS,ring.length())
+        assertFalse(ring.toString().contains("failed-0\""))
+        assertTrue(ring.toString().contains("failed-${ExecutionLog.MAX_RING_EVENTS + 14}"))
+
+        // When debug session is active, recordRing also mirrors into events.
+        log.start()
+        log.recordRing("assistant","turn","failed",JSONObject().put("errorType","IOException"))
+        assertTrue(log.snapshot().getJSONArray("events").toString().contains("IOException"))
+
+        // Expires after 24h and clears cleanly.
+        advance(ExecutionLog.RETENTION_MS + 1)
+        assertEquals(0,log.ringSnapshot().getJSONArray("events").length())
+        log.recordRing("system","capture_service","runtime_restore_failed")
+        assertEquals(1,log.ringSnapshot().getJSONArray("events").length())
+        log.clear()
+        assertEquals(0,log.ringSnapshot().getJSONArray("events").length())
+    }
     @Test fun reportContainsPermissionTruthAndNoApiKey() {
 
         try {
-            val report=JSONObject(RecognitionDiagnostics.encode(app));assertEquals(2,report.getInt("version"))
-            assertTrue(report.has("execution"));val permissions=report.getJSONObject("permissions")
+            val report=JSONObject(RecognitionDiagnostics.encode(app));assertEquals(3,report.getInt("version"))
+            assertTrue(report.has("appVersionCode"))
+            assertTrue(report.has("execution"));assertTrue(report.has("ringBuffer"))
+            assertTrue(report.has("crashSummary"));assertTrue(report.has("sanitization"))
+            val sanitization=report.getJSONObject("sanitization")
+            assertEquals("strict",sanitization.getString("level"))
+            assertFalse(sanitization.getBoolean("containsScreenshots"))
+            assertFalse(sanitization.getBoolean("containsBills"))
+            assertFalse(sanitization.getBoolean("containsCredentials"))
+            val permissions=report.getJSONObject("permissions")
             assertFalse(permissions.has("receiveSms"));assertFalse(permissions.has("notificationListenerConnected"))
             assertFalse(permissions.getJSONArray("requestedPermissions").toString().contains("android.permission.RECEIVE_SMS"))
             assertEquals("battery_system_detected_oem_user_confirmed",permissions.getJSONObject("backgroundConfirmations").getString("verification"))

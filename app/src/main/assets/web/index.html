@@ -264,6 +264,9 @@
       <button hidden="" id="raw-text-button" type="button">
        识别原文
       </button>
+      <button hidden="" id="task-diagnostics-button" type="button">
+       调试与诊断
+      </button>
      </div>
      <div class="actions">
       <button hidden="" id="delete-record" class="delete-action" type="button">删除账单</button>
@@ -279,6 +282,31 @@
      <button id="settings-help" onclick="settingsHelp()" aria-label="查看记账使用说明"><i class="fa-regular fa-circle-question" aria-hidden="true"></i></button>
     </header>
     <section class="card payment-settings"><h2>支付自动识别</h2><p>支付成功后，自动记录支出</p><div class="payment-apps"><div class="payment-app"><span class="payment-logo wechat"><svg viewBox="0 0 32 32" aria-hidden="true"><ellipse cx="13" cy="13" rx="10" ry="8" fill="white"></ellipse><path d="M6 18L5 23L11 20" fill="white"></path><ellipse cx="22" cy="21" rx="8" ry="6.5" fill="#c8f5d0"></ellipse><path d="M25 25L29 28L28 23" fill="#c8f5d0"></path><circle cx="9" cy="11" r="1" fill="#28ab50"></circle><circle cx="16" cy="11" r="1" fill="#28ab50"></circle><circle cx="19" cy="20" r="1" fill="#28ab50"></circle><circle cx="25" cy="20" r="1" fill="#28ab50"></circle></svg></span><span>微信</span><button class="switch off" role="switch" aria-checked="false" aria-label="微信支付自动识别" data-payment-app="com.tencent.mm"></button></div><div class="payment-app"><span class="payment-logo payment-alipay">支</span><span>支付宝</span><button class="switch off" role="switch" aria-checked="false" aria-label="支付宝支付自动识别" data-payment-app="com.eg.android.AlipayGphone"></button></div></div><div class="payment-defaults"><label class="payment-default-category">微信默认类别<select data-payment-default-category="com.tencent.mm"><option value="">不设置</option></select></label><label class="payment-default-category">支付宝默认类别<select data-payment-default-category="com.eg.android.AlipayGphone"><option value="">不设置</option></select></label></div><p class="payment-category-note">仅在未识别出具体类别时使用。</p><p class="payment-note" id="automatic-status-label" role="status">ⓘ 首次开启，将引导设置模型与权限</p>
+     <div class="payment-fallback-box" aria-label="免无障碍低耗记账">
+      <div class="payment-fallback-row">
+       <div class="payment-fallback-copy"><b>通知自动记账（推荐）</b><span>解析微信支付、支付宝、云闪付及银行通知，零无障碍</span></div>
+       <button class="switch off" role="switch" aria-checked="false" aria-label="通知自动记账" id="notification-auto-toggle" type="button"></button>
+      </div>
+      <p class="payment-note" id="notification-auto-status" role="status">未开启 · 无需无障碍，收到支付通知自动入账</p>
+      <div class="payment-fallback-row">
+       <div class="payment-fallback-copy"><b>截屏自动记账（推荐）</b><span>付款后三指截屏自动本地识图，留存凭证且待机 0 耗电</span></div>
+       <button class="switch off" role="switch" aria-checked="false" aria-label="截屏自动记账" id="screenshot-watch-toggle" type="button"></button>
+      </div>
+      <p class="payment-note" id="screenshot-watch-status" role="status">未开启 · 无需无障碍与前台保活，非账单截屏静默跳过</p>
+      <div class="payment-fallback-row">
+       <div class="payment-fallback-copy"><b>系统助手一键识屏</b><span>设为数字助理后长按或斜滑直接识屏，免相册权限</span></div>
+       <button id="voice-assistant-setup" class="payment-inline-btn" type="button">去设置</button>
+      </div>
+      <p class="payment-note" id="voice-assistant-status" role="status">未设为默认助手 · 无需无障碍与后台常驻</p>
+      <div class="payment-fallback-row">
+       <div class="payment-fallback-copy"><b>状态栏快捷识图</b><span>下拉控制中心点「拾账识图」一键识别</span></div>
+       <button id="quick-tile-add" class="payment-inline-btn" type="button">添加磁贴</button>
+      </div>
+      <div class="payment-fallback-row" id="legacy-power-banner" hidden>
+       <div class="payment-fallback-copy"><b>释放无障碍与保活资源</b><span>已启用低耗方案，可停用旧无障碍与常驻摇一摇省电</span></div>
+       <button id="legacy-power-disable" class="payment-inline-btn" type="button">一键停用</button>
+      </div>
+     </div>
      <button id="timing-entry" type="button" onclick="PaymentTiming.open()"><span>识别记录</span><span aria-hidden="true" class="chevron">›</span></button>
     </section>
     <section class="shake">

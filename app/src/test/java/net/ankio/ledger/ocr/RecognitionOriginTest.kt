@@ -42,7 +42,7 @@ class RecognitionOriginTest {
 
     @Test fun noNewEgress() = runBlocking {
         var outboundCalls = 0
-        for (origin in listOf(pkg, "payment_auto:$pkg", "payment_auto", "", "unknown", "share:$pkg",
+        for (origin in listOf(pkg, "payment_auto:$pkg", "payment_auto", "screenshot_watch", "", "unknown", "share:$pkg",
             "shake:", "shake:payment_auto:$pkg", "shake:com.android.systemui").map(RecognitionOrigin::parse) + listOf(
             RecognitionOrigin.queued(pkg, true), RecognitionOrigin.parse("share").copy(automatic = true),
             RecognitionOrigin.parse("image").copy(packageName = pkg), RecognitionOrigin.parse("shake:$pkg").copy(automatic = true))) {

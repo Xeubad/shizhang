@@ -30,6 +30,69 @@ class CaptureProcessor(private val app: LedgerApp, private val client: OcrClient
     suspend fun processShared(image:ByteArray,source:Source,origin:String,taskId:Long,allowed:()->Boolean):IngestResult =
         processRecognition(source,origin,taskId,true,{},allowed) { guard -> recognize(image, taskId, source, RecognitionOrigin.parse(origin), guard) }
 
+    /** 状态栏快捷磁贴主动识图：识别前经过敏感页文本校验，可靠单笔直接入账，否则进入待确认。 */
+    suspend fun processTile(image: ByteArray, taskId: Long, allowed: () -> Boolean): IngestResult =
+        processRecognition(Source.OCR, "tile:screen", taskId, false, {}, allowed, checkSensitiveOcrText = true) { guard ->
+            recognize(image, taskId, Source.OCR, RecognitionOrigin(RecognitionOrigin.Kind.TILE, null, false), guard)
+        }
+
+    /** 系统数字助理主动识屏：与磁贴同等隐私校验，支持离线 OCR 或用户配置的视觉 AI。 */
+    suspend fun processAssistantScreen(image: ByteArray, taskId: Long, allowed: () -> Boolean): IngestResult =
+        processRecognition(Source.OCR, "assistant:screen", taskId, false, {}, allowed, checkSensitiveOcrText = true) { guard ->
+            recognize(image, taskId, Source.OCR, RecognitionOrigin(RecognitionOrigin.Kind.ASSISTANT, null, false), guard)
+        }
+
+    /**
+     * 系统截屏自动感知：纯本地离线 OCR（永不上传远程视觉 AI）。
+     * 非支付截图（聊天/文章/风景）和敏感验证页直接静默丢弃，不入账、不留待确认草稿，不打扰日常截屏。
+     */
+    suspend fun processScreenshotWatch(
+        image: ByteArray,
+        eventKey: String,
+        allowed: () -> Boolean,
+    ): IngestResult {
+        val gate = net.ankio.ledger.data.MigrationGate.process
+        val ticket = gate.ticket()
+        val guard = { gate.valid(ticket) && allowed() }
+        if (!guard()) return IngestResult.Ignored
+        if (app.store.hasCaptureEvent(eventKey)) return IngestResult.DuplicateSkipped
+        val recognized = client.recognizePrepared(
+            image = image,
+            onPrepared = {},
+            stillAllowed = guard,
+            livePaymentAt = System.currentTimeMillis(),
+            expenseOnly = false,
+            entry = RecognitionOrigin(RecognitionOrigin.Kind.SCREENSHOT, null, automatic = true),
+        )
+        currentCoroutineContext().ensureActive()
+        if (!guard()) return IngestResult.Ignored
+        if (net.ankio.ledger.core.CapturePrivacy.sensitiveText(recognized.rawText)) {
+            app.executionLog.recordRing("screenshot_watch", "capture", "privacy_skipped")
+            return IngestResult.Skipped("检测到支付验证页，已静默跳过")
+        }
+        val skip = recognized.skipReason ?: net.ankio.ledger.core.TransactionRejection.reason(
+            recognized.rawText,
+            manualCapture = false,
+        ) ?: recognized.bill?.takeIf { it.refund != null && it.amountCents == 0L }?.let { "已全额退款，不予记账" }
+        if (skip != null) return IngestResult.Skipped(skip)
+
+        // Ordinary screenshots (chats, web pages, photos) must be silently ignored.
+        val bill = recognized.bill
+        if (bill == null || !bill.reliable || bill.amountCents == null || bill.direction == null) {
+            return IngestResult.Ignored
+        }
+        return app.coordinator.acceptRecognition(
+            capture = Capture(Source.OCR, "screenshot_watch", recognized.rawText),
+            bill = bill,
+            screenshot = recognized.screenshot,
+            merchantIcon = recognized.merchantIcon,
+            eventKey = eventKey,
+            requireReview = false,
+            automatic = true,
+            allowed = guard,
+        )
+    }
+
     private suspend fun recognize(image:ByteArray,taskId:Long?,source:Source,entry:RecognitionOrigin,guard:()->Boolean):net.ankio.ledger.ocr.RecognitionResult {
         val prepared:(ByteArray)->Unit={ bytes -> taskId?.let { app.tasks.prepared(it,bytes);app.changed() } }
         val liveAt=taskId?.let(app.tasks::livePaymentAt)
@@ -43,6 +106,7 @@ class CaptureProcessor(private val app: LedgerApp, private val client: OcrClient
     private fun recordedMessage(cents:Long?)=if(cents==null)"已记账" else "已记账 ¥${net.ankio.ledger.core.Money.display(cents)}"
 
     private suspend fun processRecognition(source:Source,origin:String,taskId:Long?,requireReview:Boolean,beforeAccept:suspend ()->Unit,allowed:()->Boolean,
+        checkSensitiveOcrText:Boolean=false,
         recognize:suspend (()->Boolean)->net.ankio.ledger.ocr.RecognitionResult):IngestResult {
         require(source == Source.OCR || source == Source.IMAGE)
         val gate = net.ankio.ledger.data.MigrationGate.process
@@ -70,6 +134,12 @@ class CaptureProcessor(private val app: LedgerApp, private val client: OcrClient
             currentCoroutineContext().ensureActive()
             beforeAccept()
             if(!guard())throw CancellationException("识别已停止")
+            if(checkSensitiveOcrText && net.ankio.ledger.core.CapturePrivacy.sensitiveText(recognized.rawText)) {
+                taskId?.let(app.tasks::delete)
+                app.executionLog.recordRing("tile","capture","privacy_skipped")
+                app.changed()
+                return IngestResult.Skipped("检测到支付验证页，已丢弃截图")
+            }
             val skip=recognized.skipReason ?: net.ankio.ledger.core.TransactionRejection.reason(recognized.rawText,
                 manualCapture=taskId?.let(app.tasks::automatic)!=true) ?:
                 recognized.bill?.takeIf { it.refund!=null && it.amountCents==0L }?.let { "已全额退款，不予记账" }
@@ -125,7 +195,7 @@ class CaptureProcessor(private val app: LedgerApp, private val client: OcrClient
         } catch(error:CancellationException) {
             taskId?.let { app.tasks.update(it,"CANCELLED","识别已停止，未新增账单");app.changed() };throw error
         } catch(error:Exception) {
-            app.executionLog.event("model","local","failed",org.json.JSONObject().put("errorType",error.javaClass.simpleName)
+            app.executionLog.recordRing("model","local","failed",org.json.JSONObject().put("errorType",error.javaClass.simpleName)
                 .put("message",(error as? net.ankio.ledger.ocr.RecognitionException)?.userMessage?:"识别失败"))
             taskId?.let { app.tasks.update(it,"FAILED",(error as? net.ankio.ledger.ocr.RecognitionException)?.userMessage?:"识别失败，请换一张清晰截图重试");app.changed() };throw error
         }

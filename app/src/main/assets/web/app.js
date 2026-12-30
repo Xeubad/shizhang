@@ -16,8 +16,8 @@ function clickOrigin(){return Date.now()-lastControlAt<1200?controlBounds(lastCo
 function nativeOrigin(control){const r=controlBounds(control);if(!r)return '{}';const left=Math.max(0,r.left),top=Math.max(0,r.top),width=Math.max(0,Math.min(innerWidth,r.left+r.width)-left),height=Math.max(0,Math.min(innerHeight,r.top+r.height)-top);return JSON.stringify({left,top,width,height,radius:Math.min(r.radius,width/2,height/2),viewportWidth:innerWidth})}
 document.addEventListener('click',e=>{const control=e.target.closest('button,[role="button"]');if(control){lastControl=control;lastControlAt=Date.now()}},true);
 let automatic={enabled:false,applications:[]},screenshotStorage={},captureHealth={enabled:false,ready:false},visionAi={},visionFormLoaded=false,merchantProfiles=[],merchantRev='',cloudBackup={};
-let records=[],channels={},accounts=[],bankOptions=[],customCategories={expense:[],income:[]},categoryTree={expense:[],income:[]},categoryDisabled={expense:new Set(),income:new Set()},categoryNames={expense:{},income:{}},categoryIcons={expense:{},income:{}},categoryIconChoices=[],categoryMigrationNotified=false,automationRunning=false,filter='expense',page='ledger',month=localMonth(Date.now()),draft=null,working=false,importAi=false,importError='',previewUrl='',timer;
-const captureName=r=>r.captureMode==='page'||['page_auto','wechat_auto','payment_auto'].some(origin=>String(r.origin||'').startsWith(origin))||/^(page_auto|wechat_auto|payment_auto)/.test(String(r.diagnostic?.trigger||''))?'自动记账':sourceNames[r.source];
+let records=[],channels={},accounts=[],bankOptions=[],customCategories={expense:[],income:[]},categoryTree={expense:[],income:[]},categoryDisabled={expense:new Set(),income:new Set()},categoryNames={expense:{},income:{}},categoryIcons={expense:{},income:{}},categoryIconChoices=[],categoryMigrationNotified=false,automationRunning=false,notificationAuto={enabled:false,permitted:false,connected:false},screenshotWatch={enabled:false,permitted:false,scheduled:false},voiceAssistant={isDefaultAssistant:false,connected:false},quickTileSupported=false,filter='expense',page='ledger',month=localMonth(Date.now()),draft=null,working=false,importAi=false,importError='',previewUrl='',timer;
+const captureName=r=>r.origin==='screenshot_watch'?'自动 · 截屏':r.origin==='assistant:screen'?'助手识屏':r.origin==='tile:screen'?'磁贴识图':r.captureMode==='page'||['page_auto','wechat_auto','payment_auto'].some(origin=>String(r.origin||'').startsWith(origin))||/^(page_auto|wechat_auto|payment_auto)/.test(String(r.diagnostic?.trigger||''))?'自动记账':sourceNames[r.source];
 const sourceNames={OCR:'摇一摇',IMAGE:'图片导入',SMS:'自动 · 短信',NOTIFICATION:'自动 · 通知',MANUAL:'手动'};
 // 分类树由 Native 下发；这里只保留图标别名，用于旧账单和自定义分类推断图标。
 const amountFormatter=new Intl.NumberFormat('en-US',{minimumFractionDigits:0,maximumFractionDigits:2});
@@ -247,6 +247,70 @@ function drawSettings(){
   autoStatusEl.textContent='首次开启，将引导完成页面识别授权';
   autoStatusEl.onclick=null;
   autoStatusEl.style.cursor='';
+ }
+ const notifToggle=$('notification-auto-toggle'),notifStatus=$('notification-auto-status');
+ if(notifToggle&&notifStatus){
+  const n=notificationAuto||{enabled:false,permitted:false,connected:false};
+  notifToggle.setAttribute('aria-checked',String(!!n.enabled));
+  notifToggle.classList.toggle('off',!n.enabled);
+  if(n.enabled){
+   if(!n.permitted){
+    notifStatus.textContent='等待通知使用权授权，点此前往系统设置开启';
+    notifStatus.style.cursor='pointer';
+    notifStatus.onclick=()=>native?.openNotificationAccessSettings?.();
+   }else if(n.connected){
+    notifStatus.textContent='已连接 · 自动解析微信支付、支付宝、云闪付及银行通知';
+    notifStatus.style.cursor='';
+    notifStatus.onclick=null;
+   }else{
+    notifStatus.textContent='已授权 · 等待系统连接通知服务（可重启开关）';
+    notifStatus.style.cursor='pointer';
+    notifStatus.onclick=()=>native?.openNotificationAccessSettings?.();
+   }
+  }else{
+   notifStatus.textContent='未开启 · 无需无障碍，收到支付通知自动入账';
+   notifStatus.style.cursor='';
+   notifStatus.onclick=null;
+  }
+ }
+ const shotToggle=$('screenshot-watch-toggle'),shotStatus=$('screenshot-watch-status');
+ if(shotToggle&&shotStatus){
+  const s=screenshotWatch||{enabled:false,permitted:false,scheduled:false};
+  shotToggle.setAttribute('aria-checked',String(!!s.enabled));
+  shotToggle.classList.toggle('off',!s.enabled);
+  if(s.enabled){
+   if(!s.permitted){
+    shotStatus.textContent='等待图片读取权限，点此授权';
+    shotStatus.style.cursor='pointer';
+    shotStatus.onclick=()=>native?.requestMediaImagesPermission?.();
+   }else if(s.scheduled){
+    shotStatus.textContent='已就绪 · 系统截屏后按需唤醒本地识图，待机 0 耗电';
+    shotStatus.style.cursor='';
+    shotStatus.onclick=null;
+   }else{
+    shotStatus.textContent='已开启 · 正在注册系统截屏触发器';
+    shotStatus.style.cursor='';
+    shotStatus.onclick=null;
+   }
+  }else{
+   shotStatus.textContent='未开启 · 无需无障碍与前台保活，非账单截屏静默跳过';
+   shotStatus.style.cursor='';
+   shotStatus.onclick=null;
+  }
+ }
+ const assistBtn=$('voice-assistant-setup'),assistStatus=$('voice-assistant-status');
+ if(assistBtn&&assistStatus){
+  const va=voiceAssistant||{isDefaultAssistant:false,connected:false};
+  assistBtn.textContent=va.isDefaultAssistant?'已设置':'去设置';
+  assistStatus.textContent=va.isDefaultAssistant
+   ?'已设为系统默认助手 · 付款后长按电源键或斜滑即可直接识屏'
+   :'未设为默认助手 · 无需无障碍、相册权限与后台常驻';
+ }
+ const legacyBanner=$('legacy-power-banner');
+ if(legacyBanner){
+  const hasLowPower=!!(notificationAuto?.enabled||screenshotWatch?.enabled||voiceAssistant?.isDefaultAssistant);
+  const hasLegacy=!!(automatic?.enabled||channels?.ocr?.enabled);
+  legacyBanner.hidden=!(hasLowPower&&hasLegacy);
  }
  for(const toggle of document.querySelectorAll('[data-channel]')){
   const key=toggle.dataset.channel,state=channels[key]||{enabled:false,permitted:false};
@@ -898,7 +962,7 @@ function refresh(){
    if(previousRevision&&previousRevision!==dataRevision)reconcileTail(records.length);
   }
   clearPending();
-  recognitionTasks=result.recognitionTasks||[];channels=result.channels;accounts=result.accounts||[];bankOptions=result.bankOptions||[];customCategories=result.customCategories||{expense:[],income:[]};categoryTree=result.categoryTree||{expense:[],income:[]};categoryDisabled={expense:new Set((result.categoryDisabled||{}).expense||[]),income:new Set((result.categoryDisabled||{}).income||[])};categoryNames=result.categoryNames||{expense:{},income:{}};if(result.categoryMigration&&!categoryMigrationNotified){categoryMigrationNotified=true;notify(`分类已升级，共调整 ${result.categoryMigration.changed} 笔账单`)};automationRunning=!!result.automationRunning;automatic=result.automatic||{enabled:false,applications:[]};visionAi=result.visionAi||{};cloudBackup=result.cloudBackup||{};merchantProfiles=result.merchantProfiles||[];merchantRev=String(result.merchantRev||'');screenshotStorage=result.screenshotStorage||{};captureHealth=result.captureHealth||{enabled:false,ready:false};
+  recognitionTasks=result.recognitionTasks||[];channels=result.channels;accounts=result.accounts||[];bankOptions=result.bankOptions||[];customCategories=result.customCategories||{expense:[],income:[]};categoryTree=result.categoryTree||{expense:[],income:[]};categoryDisabled={expense:new Set((result.categoryDisabled||{}).expense||[]),income:new Set((result.categoryDisabled||{}).income||[])};categoryNames=result.categoryNames||{expense:{},income:{}};if(result.categoryMigration&&!categoryMigrationNotified){categoryMigrationNotified=true;notify(`分类已升级，共调整 ${result.categoryMigration.changed} 笔账单`)};automationRunning=!!result.automationRunning;automatic=result.automatic||{enabled:false,applications:[]};notificationAuto=result.notificationAuto||{enabled:false,permitted:false,connected:false};screenshotWatch=result.screenshotWatch||{enabled:false,permitted:false,scheduled:false};voiceAssistant=result.voiceAssistant||{isDefaultAssistant:false,connected:false};quickTileSupported=!!result.quickTileSupported;visionAi=result.visionAi||{};cloudBackup=result.cloudBackup||{};merchantProfiles=result.merchantProfiles||[];merchantRev=String(result.merchantRev||'');screenshotStorage=result.screenshotStorage||{};captureHealth=result.captureHealth||{enabled:false,ready:false};
   categoryIcons=result.categoryIcons||{expense:{},income:{}};categoryIconChoices=result.categoryIconChoices||[];
   MonthlyBudget.update(result.monthlyBudgetCents);
   if(typeof LedgerFeatures!=='undefined')LedgerFeatures.sync(result);
@@ -1010,7 +1074,7 @@ function updateEditor(){if(!draft)return;$('merchant').value=draft.merchant||'';
  editor.classList.toggle('compact-record',!!(draft.id||draft.recognitionTaskId));
  const hero=editor.querySelector('.record-hero');hero.hidden=!draft.id;hero.innerHTML=draft.id?ledgerIcon(draft):'';
  const original=$('original-message');original.hidden=true;original.querySelector('p').textContent=draft.rawText||'';
-document.querySelector('#import .pending').textContent=draft.recognitionTaskId?(draft.taskStatus==='RECOGNIZING'?(importAi?'AI 识别中':'正在识别'):(taskNames[draft.taskStatus]||'识别记录')):(posted?'已入账':'待确认');$('editor-title').textContent=captureName(draft)||'手动记账';$('delete-record').hidden=(!draft.id&&!draft.recognitionTaskId)||working;$('delete-record').textContent=draft.recognitionTaskId?'删除识别记录':'删除账单';$('raw-text-button').hidden=!draft.rawText;document.querySelector('.editor-tools').style.display=draft.rawText?'flex':'none';$('review-reason').hidden=posted||!draft.reason;$('review-reason').textContent=draft.reason||'';
+const showTaskDiag=!!draft.recognitionTaskId&&draft.taskStatus==='FAILED'&&!!native?.openDiagnostics;document.querySelector('#import .pending').textContent=draft.recognitionTaskId?(draft.taskStatus==='RECOGNIZING'?(importAi?'AI 识别中':'正在识别'):(taskNames[draft.taskStatus]||'识别记录')):(posted?'已入账':'待确认');$('editor-title').textContent=captureName(draft)||'手动记账';$('delete-record').hidden=(!draft.id&&!draft.recognitionTaskId)||working;$('delete-record').textContent=draft.recognitionTaskId?'删除识别记录':'删除账单';$('raw-text-button').hidden=!draft.rawText;if($('task-diagnostics-button'))$('task-diagnostics-button').hidden=!showTaskDiag;document.querySelector('.editor-tools').style.display=(draft.rawText||showTaskDiag)?'flex':'none';$('review-reason').hidden=posted||!draft.reason;$('review-reason').textContent=draft.reason||'';
  const scanner=document.querySelector('.scanner');scanner.hidden=draft.source==='MANUAL'&&!!draft.id;const canPick=!working&&!draft.id&&!draft.recognitionTaskId,canView=!!previewUrl&&!working;scanner.setAttribute('aria-disabled',String(!canPick&&!canView));scanner.setAttribute('aria-label',canView?'查看原始截图':canPick?'选择支付截图':'暂无原始截图');scanner.tabIndex=canPick||canView?0:-1;scanner.classList.toggle('placeholder',!previewUrl);scanner.classList.toggle('has-preview',!!previewUrl);$('capture-preview').hidden=!previewUrl;if(previewUrl)$('capture-preview').src=previewUrl;else $('capture-preview').removeAttribute('src');
  document.querySelector('.scanning').textContent=working?(draft.taskStatus==='CAPTURING'?'正在获取账单截图…':draft.taskStatus==='QUEUED'?'已获取截图，等待识别…':(importAi?'AI 识别中…':'正在识别账单…')):importError||(previewUrl?'本次识别截图 · 请核对记账信息':draft.id?(draft.source==='OCR'||draft.source==='IMAGE'?'这笔历史记录未保存原始截图，可查看识别原文并核对字段':'此记录来自'+(captureName(draft)||'手动记账')+'，没有截图'):'点击上方选择支付截图，自动识别');
  document.querySelector('.scanner').classList.toggle('no-record-image',!!(draft.id||draft.recognitionTaskId)&&!previewUrl);
@@ -1296,6 +1360,10 @@ function applySettingsPayload(payload){
  if(payload.automatic)automatic=payload.automatic;
  if(payload.captureHealth)captureHealth=payload.captureHealth;
  if(payload.automationRunning!==undefined)automationRunning=!!payload.automationRunning;
+ if(payload.notificationAuto)notificationAuto=payload.notificationAuto;
+ if(payload.screenshotWatch)screenshotWatch=payload.screenshotWatch;
+ if(payload.voiceAssistant)voiceAssistant=payload.voiceAssistant;
+ if(payload.quickTileSupported!==undefined)quickTileSupported=!!payload.quickTileSupported;
 }
 function syncState(){
  if(page==='settings'&&native?.settingsSnapshot){
@@ -1549,6 +1617,7 @@ const cropReason={image_size:'截图大小不符合裁剪要求',image_dimension
 return record?.iconStatus==='crop_rejected'&&cropReason?cropReason:{cached:'已使用本机商家图标',saved:'已提取并保存',missing_field:'未找到图标位置',not_visible:'未找到明确的商家图标',invalid_metadata:'图标位置信息无效',wrong_kind:'区域内容不是商家图标',confidence_low:'图标位置不够明确',invalid_box_or_confidence:'图标坐标、单位或置信度无效',crop_rejected:'定位区域未通过图片校验'}[record?.iconStatus];
 }
 $('raw-text-button').onclick=()=>{const status=merchantIconExplanation(draft);showSheet('识别原文',`${status?`<p class="sheet-copy">商家图标：${escapeText(status)}</p>`:''}<div class="raw-text">${escapeText(draft?.rawText||'')}</div>`)};
+if($('task-diagnostics-button'))$('task-diagnostics-button').onclick=()=>{native?.openDiagnostics()};
 function requestDelete(id,task=false){
  if(!task&&id===draft?.id&&readOnlyImageReview())return;
  if(!Number.isSafeInteger(id)||id<=0){notify('记录编号无效');return}
@@ -2121,6 +2190,11 @@ document.querySelectorAll('[data-payment-default-category]').forEach(select=>sel
  try{const result=JSON.parse(native.setPaymentDefaultCategory(select.dataset.paymentDefaultCategory,select.value));if(!result.ok)throw Error(result.error);refresh()}catch(e){notify(e.message||'无法保存默认类别');drawSettings()}
 });
 document.querySelectorAll('[data-payment-app]').forEach(button=>button.onclick=()=>{if(!native?.setPaymentApplication){notify('请在 Android 应用中设置支付自动识别');return}const enabling=button.getAttribute('aria-checked')!=='true';markPending(button.dataset.paymentApp,enabling?'正在开启…':'正在关闭…');native.setPaymentApplication(button.dataset.paymentApp,enabling);refreshSoon()});
+if($('notification-auto-toggle'))$('notification-auto-toggle').onclick=()=>{if(!native?.setNotificationAuto){notify('请在 Android 应用中设置通知自动记账');return}const enabling=$('notification-auto-toggle').getAttribute('aria-checked')!=='true';native.setNotificationAuto(enabling);refreshSoon()};
+if($('screenshot-watch-toggle'))$('screenshot-watch-toggle').onclick=()=>{if(!native?.setScreenshotWatch){notify('请在 Android 应用中设置截屏自动记账');return}const enabling=$('screenshot-watch-toggle').getAttribute('aria-checked')!=='true';native.setScreenshotWatch(enabling);refreshSoon()};
+if($('voice-assistant-setup'))$('voice-assistant-setup').onclick=()=>{if(!native?.openAssistantSettings){notify('请在 Android 应用中设置系统数字助理');return}native.openAssistantSettings()};
+if($('legacy-power-disable'))$('legacy-power-disable').onclick=()=>{if(!native?.disableLegacyAccessibility){notify('请在 Android 应用中操作');return}native.disableLegacyAccessibility();refreshSoon()};
+if($('quick-tile-add'))$('quick-tile-add').onclick=()=>{if(!native?.requestAddQuickCaptureTile){notify('请在 Android 应用中添加快捷磁贴');return}native.requestAddQuickCaptureTile()};
 function openAiCenterPanel(){
  visionFormLoaded=false;
  if($('vision-ai-note'))delete $('vision-ai-note').dataset.sticky;

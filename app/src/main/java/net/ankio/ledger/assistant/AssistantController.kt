@@ -348,6 +348,12 @@ class AssistantController(private val app: LedgerApp) {
                 return@launch
             } catch (error: Exception) {
                 android.util.Log.w("Assistant", "任务执行失败：${error.javaClass.simpleName}")
+                app.executionLog.recordRing(
+                    "assistant",
+                    "turn",
+                    "failed",
+                    JSONObject().put("errorType", error.javaClass.simpleName)
+                )
                 HarnessTurn(AssistantResult("failed", error = "小拾这次没能查完。" + failureText(error), detail = diagnostic(error)))
             }
             val result = task.result

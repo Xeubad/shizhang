@@ -477,7 +477,21 @@ class MainActivity : Activity() {
         popupActive = true
         // Restore a previously enabled listener after an update/process stop. No new consent.
         captureRestoreResumed=true;restoreEnabledCapture(++captureRestoreEpoch)
-        runCatching { net.ankio.ledger.capture.ScreenshotCaptureScheduler.sync(this) }
+        val pendingScreenshotEnable = ledger.channels.screenshotWatchPendingEnable()
+        if (pendingScreenshotEnable) {
+            ledger.channels.setScreenshotWatchPendingEnable(false)
+        }
+        if (pendingScreenshotEnable && ledger.channels.mediaImagesPermitted()) {
+            ledger.channels.setScreenshotWatchEnabled(true)
+            val ready = runCatching { net.ankio.ledger.capture.ScreenshotCaptureScheduler.sync(this, resetBaseline = true) }
+                .getOrDefault(false)
+            ledger.changed()
+            if (ready) message("截屏自动记账已就绪：支付后三指截屏即可自动识图入账")
+            else message("截屏触发器暂未注册成功，请稍后点状态重试")
+        } else {
+            runCatching { net.ankio.ledger.capture.ScreenshotCaptureScheduler.sync(this) }
+        }
+        runCatching { net.ankio.ledger.capture.PaymentNotificationListenerService.requestRebindIfPermitted(this) }
         if(ledger.executionLog.active())ledger.executionLog.event("system","permissions","activity_resumed",net.ankio.ledger.data.RecognitionDiagnostics.permissions(ledger))
         pendingChannel?.let { channel ->
             pendingChannel = null
@@ -581,24 +595,105 @@ class MainActivity : Activity() {
         importImage()
     }
     internal fun openNotificationAccessSettings() {
+        val component = android.content.ComponentName(this, net.ankio.ledger.capture.PaymentNotificationListenerService::class.java)
+        val detail = Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS)
+            .putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME, component.flattenToString())
         try {
-            startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+            startActivity(detail)
         } catch (_: Exception) {
-            message("无法打开通知使用权设置，请在系统设置中搜索「通知使用权」开启拾账")
+            try {
+                startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+            } catch (_: Exception) {
+                message("无法打开通知使用权设置，请在系统设置中搜索「通知使用权」开启拾账")
+            }
         }
     }
+    internal fun openAppDetailsSettings() {
+        try {
+            startActivity(
+                Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.fromParts("package", packageName, null),
+                )
+            )
+        } catch (_: Exception) {
+            message("无法打开应用信息，请在系统设置 → 应用管理 → 拾账中调整权限")
+        }
+    }
+    internal fun rebindNotificationAuto() {
+        if (!ledger.channels.notificationListenerPermitted()) {
+            openNotificationAccessSettings()
+            return
+        }
+        if (net.ankio.ledger.capture.PaymentNotificationListenerService.current != null) {
+            message("通知自动记账已连接")
+            refresh()
+            return
+        }
+        val requested = net.ankio.ledger.capture.PaymentNotificationListenerService.requestRebindIfPermitted(this)
+        if (requested) message("已请求系统重新连接通知服务，请稍候")
+        else message("暂时无法重连通知服务，请在系统通知使用权中关闭再开启一次")
+        refresh()
+    }
+    private fun showFullPhotoPermissionDialog() {
+        var navigatingToSettings = false
+        val sheet = MintDialog(this, "需要「全部允许」照片权限", "截屏自动记账")
+        sheet.content.addView(
+            sheet.text(
+                "Android 14+ 若仅授予部分照片权限或之前拒绝了弹窗，系统无法把新生成的截屏通知给拾账。\n\n" +
+                    "请前往应用信息 → 权限管理 → 照片和视频，选择「全部允许」后返回拾账。",
+                14,
+                MintDialog.MUTED,
+            )
+        )
+        sheet.action("前往应用信息", true) {
+            navigatingToSettings = true
+            ledger.channels.setScreenshotWatchPendingEnable(true)
+            sheet.dismiss()
+            openAppDetailsSettings()
+        }
+        sheet.action("取消") { sheet.dismiss() }
+        sheet.dialog.setOnDismissListener {
+            if (!navigatingToSettings && !ledger.channels.mediaImagesPermitted()) {
+                ledger.channels.setScreenshotWatchPendingEnable(false)
+                if (ledger.channels.screenshotWatchEnabled()) {
+                    ledger.channels.setScreenshotWatchEnabled(false)
+                    net.ankio.ledger.capture.ScreenshotCaptureScheduler.cancel(this)
+                    net.ankio.ledger.capture.ScreenshotContentObserver.unregister(this)
+                    ledger.changed()
+                }
+            }
+        }
+        sheet.show()
+    }
     internal fun requestMediaImagesPermission() {
-        val permission = if (Build.VERSION.SDK_INT >= 33) {
+        val primaryPermission = if (Build.VERSION.SDK_INT >= 33) {
             android.Manifest.permission.READ_MEDIA_IMAGES
         } else {
             android.Manifest.permission.READ_EXTERNAL_STORAGE
         }
-        if (checkSelfPermission(permission) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
-            net.ankio.ledger.capture.ScreenshotCaptureScheduler.sync(this)
+        if (ledger.channels.mediaImagesPermitted()) {
+            ledger.channels.setScreenshotWatchPendingEnable(false)
+            val ready = net.ankio.ledger.capture.ScreenshotCaptureScheduler.sync(this, resetBaseline = true)
+            if (!ready) message("截屏触发器暂未注册成功，请稍后点状态重试")
             refresh()
             return
         }
-        requestPermissions(arrayOf(permission), MEDIA_IMAGES_REQUEST)
+        if (ledger.channels.mediaImagesPartialOnly() ||
+            (ledger.channels.mediaImagesPrompted() && !shouldShowRequestPermissionRationale(primaryPermission))
+        ) {
+            showFullPhotoPermissionDialog()
+            return
+        }
+        ledger.channels.markMediaImagesPrompted()
+        val permissions = when {
+            Build.VERSION.SDK_INT >= 34 -> arrayOf(
+                android.Manifest.permission.READ_MEDIA_IMAGES,
+                android.Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
+            )
+            else -> arrayOf(primaryPermission)
+        }
+        requestPermissions(permissions, MEDIA_IMAGES_REQUEST)
     }
     internal fun openAssistantSettings() {
         val intents = listOf(
@@ -1756,16 +1851,31 @@ class MainActivity : Activity() {
     override fun onRequestPermissionsResult(requestCode:Int,permissions:Array<out String>,grantResults:IntArray) {
         super.onRequestPermissionsResult(requestCode,permissions,grantResults)
         if (requestCode == MEDIA_IMAGES_REQUEST) {
-            val granted = grantResults.isNotEmpty() && grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED
-            if (granted && ledger.channels.screenshotWatchEnabled()) {
-                net.ankio.ledger.capture.ScreenshotCaptureScheduler.sync(this)
-                ledger.changed()
-                message("截屏自动记账已就绪：支付后三指截屏即可自动识图入账")
-            } else if (!granted) {
+            val permission = if (Build.VERSION.SDK_INT >= 33) {
+                android.Manifest.permission.READ_MEDIA_IMAGES
+            } else {
+                android.Manifest.permission.READ_EXTERNAL_STORAGE
+            }
+            val granted = ledger.channels.mediaImagesPermitted()
+            if (granted) {
+                ledger.channels.setScreenshotWatchPendingEnable(false)
+                if (ledger.channels.screenshotWatchEnabled()) {
+                    val ready = net.ankio.ledger.capture.ScreenshotCaptureScheduler.sync(this, resetBaseline = true)
+                    ledger.changed()
+                    if (ready) message("截屏自动记账已就绪：支付后三指截屏即可自动识图入账")
+                    else message("截屏触发器暂未注册成功，请稍后点状态重试")
+                }
+            } else {
                 ledger.channels.setScreenshotWatchEnabled(false)
                 net.ankio.ledger.capture.ScreenshotCaptureScheduler.cancel(this)
+                net.ankio.ledger.capture.ScreenshotContentObserver.unregister(this)
                 ledger.changed()
-                message("未授予图片读取权限，截屏自动记账未开启")
+                val partialOnly = ledger.channels.mediaImagesPartialOnly()
+                if (partialOnly || !shouldShowRequestPermissionRationale(permission)) {
+                    showFullPhotoPermissionDialog()
+                } else {
+                    message("未授予图片读取权限，截屏自动记账未开启")
+                }
             }
         }
         refresh()

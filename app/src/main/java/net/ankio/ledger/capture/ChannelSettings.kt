@@ -148,11 +148,17 @@ class ChannelSettings(private val context: Context) {
     }
 
     fun notificationListenerPermitted(): Boolean {
+        val target = ComponentName(context, PaymentNotificationListenerService::class.java)
+        val granted = runCatching {
+            val manager = context.getSystemService(android.app.NotificationManager::class.java)
+                ?: return@runCatching null
+            manager.isNotificationListenerAccessGranted(target)
+        }.getOrNull()
+        if (granted != null) return granted
         val enabledListeners = runCatching {
             android.provider.Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners")
         }.getOrNull().orEmpty()
         if (enabledListeners.isBlank()) return false
-        val target = ComponentName(context, PaymentNotificationListenerService::class.java)
         return enabledListeners.split(':').any { raw ->
             ComponentName.unflattenFromString(raw.trim()) == target
         }
@@ -162,10 +168,19 @@ class ChannelSettings(private val context: Context) {
         gate.ticket() != null && preferences.getBoolean("screenshot_watch_enabled", false)
 
     fun setScreenshotWatchEnabled(enabled: Boolean) = edit {
-        preferences.edit().putBoolean("screenshot_watch_enabled", enabled).apply()
+        val editor = preferences.edit().putBoolean("screenshot_watch_enabled", enabled)
+        if (!enabled) editor.putBoolean("screenshot_watch_pending_enable", false)
+        editor.apply()
         (context.applicationContext as? LedgerApp)?.executionLog?.recordRing(
             "screenshot_watch", "switch", if (enabled) "enabled" else "disabled"
         )
+    }
+
+    fun screenshotWatchPendingEnable(): Boolean =
+        preferences.getBoolean("screenshot_watch_pending_enable", false)
+
+    fun setScreenshotWatchPendingEnable(pending: Boolean) = edit {
+        preferences.edit().putBoolean("screenshot_watch_pending_enable", pending).apply()
     }
 
     fun screenshotWatchLastId(): Long = preferences.getLong("screenshot_watch_last_id", -1L)
@@ -181,6 +196,18 @@ class ChannelSettings(private val context: Context) {
             android.Manifest.permission.READ_EXTERNAL_STORAGE
         }
         return context.checkSelfPermission(permission) == android.content.pm.PackageManager.PERMISSION_GRANTED
+    }
+
+    fun mediaImagesPartialOnly(): Boolean =
+        android.os.Build.VERSION.SDK_INT >= 34 &&
+            !mediaImagesPermitted() &&
+            context.checkSelfPermission(android.Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+
+    fun mediaImagesPrompted(): Boolean = preferences.getBoolean("media_images_prompted", false)
+
+    fun markMediaImagesPrompted() = edit {
+        preferences.edit().putBoolean("media_images_prompted", true).apply()
     }
 
     /** 一键关闭旧版无障碍自动识别与常驻摇一摇传感器，立即释放前台保活服务与传感器资源。 */

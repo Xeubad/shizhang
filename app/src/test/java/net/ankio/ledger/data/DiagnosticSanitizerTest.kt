@@ -145,4 +145,31 @@ class DiagnosticSanitizerTest {
         assertTrue(checklist.contains("1 条脱敏崩溃摘要"))
         assertTrue(checklist.contains("不包含：账单金额与商户"))
     }
+
+    @Test
+    fun preservesNumericScreenshotTimingStageWhileRedactingScreenshotPayloads() {
+        val raw = JSONObject()
+            .put(
+                "paymentTiming",
+                JSONObject().put(
+                    "durationsMs",
+                    JSONObject()
+                        .put("DETECTION", 743)
+                        .put("SCREENSHOT", 142)
+                        .put("INFERENCE", 843)
+                )
+            )
+            .put("screenshot", "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB")
+            .put("screenshotBase64", "abc123")
+            .put("SCREENSHOT", "raw-string-payload")
+
+        val result = DiagnosticSanitizer.sanitize(raw)
+        val out = result.json
+
+        assertEquals(142, out.getJSONObject("paymentTiming").getJSONObject("durationsMs").getInt("SCREENSHOT"))
+        assertEquals("[REDACTED_KEY]", out.getString("screenshot"))
+        assertEquals("[REDACTED_KEY]", out.getString("screenshotBase64"))
+        assertEquals("[REDACTED_KEY]", out.getString("SCREENSHOT"))
+        assertEquals(3, result.redactedFields)
+    }
 }

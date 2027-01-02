@@ -22,9 +22,13 @@ class ScreenshotFilterTest {
         val nowMs = 1_800_000_000_000L
         val nowSec = nowMs / 1_000L
         assertTrue(ScreenshotFilter.isFreshCandidate(id = 105L, lastSeenId = 104L, dateAddedSec = nowSec - 3, nowMs = nowMs, isPending = false, sizeBytes = 42_000L))
+        // HyperOS JobScheduler delay tolerance (within 5 minutes)
+        assertTrue(ScreenshotFilter.isFreshCandidate(id = 105L, lastSeenId = 104L, dateAddedSec = nowSec - 120, nowMs = nowMs, isPending = false, sizeBytes = 42_000L))
+        // Recently flushed screenshot whose DATE_MODIFIED is fresh even if DATE_ADDED was older
+        assertTrue(ScreenshotFilter.isFreshCandidate(id = 105L, lastSeenId = 104L, dateAddedSec = nowSec - 400, nowMs = nowMs, isPending = false, sizeBytes = 42_000L, dateModifiedSec = nowSec - 5))
         assertFalse(ScreenshotFilter.isFreshCandidate(id = 104L, lastSeenId = 104L, dateAddedSec = nowSec - 3, nowMs = nowMs, isPending = false))
         assertFalse(ScreenshotFilter.isFreshCandidate(id = 105L, lastSeenId = 104L, dateAddedSec = nowSec - 3, nowMs = nowMs, isPending = true))
-        assertFalse(ScreenshotFilter.isFreshCandidate(id = 105L, lastSeenId = 104L, dateAddedSec = nowSec - 120, nowMs = nowMs, isPending = false))
+        assertFalse(ScreenshotFilter.isFreshCandidate(id = 105L, lastSeenId = 104L, dateAddedSec = nowSec - 400, nowMs = nowMs, isPending = false))
         assertFalse(ScreenshotFilter.isFreshCandidate(id = 105L, lastSeenId = 104L, dateAddedSec = nowSec - 3, nowMs = nowMs, isPending = false, sizeBytes = 0L))
     }
 }

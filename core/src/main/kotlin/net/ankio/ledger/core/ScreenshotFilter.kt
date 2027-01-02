@@ -5,7 +5,8 @@ package net.ankio.ledger.core
  * Keeps ordinary photos, app exports, pending writes, and historical gallery imports out of OCR.
  */
 object ScreenshotFilter {
-    private const val MAX_AGE_SECONDS = 45L
+    // Allow 5 minutes for HyperOS/OEM JobScheduler deferrals; older photos stay blocked by id > lastSeenId.
+    private const val MAX_AGE_SECONDS = 300L
     private const val MAX_FUTURE_SKEW_SECONDS = 10L
 
     private val excludedPathMarkers = listOf("shizhang", "拾账", "账单汇总", "huayoupu")
@@ -32,10 +33,12 @@ object ScreenshotFilter {
         nowMs: Long,
         isPending: Boolean,
         sizeBytes: Long = 1L,
+        dateModifiedSec: Long = 0L,
     ): Boolean {
         if (isPending || id <= lastSeenId || sizeBytes <= 0L) return false
         val nowSec = nowMs / 1_000L
-        val ageSec = nowSec - dateAddedSec
+        val effectiveSec = maxOf(dateAddedSec, dateModifiedSec)
+        val ageSec = nowSec - effectiveSec
         return ageSec in -MAX_FUTURE_SKEW_SECONDS..MAX_AGE_SECONDS
     }
 }

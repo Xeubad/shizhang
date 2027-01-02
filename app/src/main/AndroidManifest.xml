@@ -12,6 +12,7 @@
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <!-- 可选的截屏自动记账：仅在用户主动开启后读取系统 Screenshots 目录的新增截图。 -->
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     <!-- 重启后重新注册零常驻的 MediaStore JobScheduler 触发器，绝不拉起常驻保活服务。 -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />

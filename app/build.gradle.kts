@@ -25,7 +25,7 @@ fun computeVersionCode(version: String): Int {
     return x * 10_000_000 + y * 100_000 + z * 1_000 + q
 }
 
-val appVersion = "2.5.2.0"
+val appVersion = "2.5.2.1"
 val versionCodeValue = computeVersionCode(appVersion)
 val signedUpdateChannel = forkRelease && !deviceSandbox
 

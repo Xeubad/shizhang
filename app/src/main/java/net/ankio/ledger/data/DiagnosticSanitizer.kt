@@ -98,12 +98,13 @@ object DiagnosticSanitizer {
             val keys = input.keys()
             while (keys.hasNext()) {
                 val key = keys.next()
-                if (normalizeKey(key) in SENSITIVE_KEYS) {
+                val value = input.opt(key)
+                val isNumericTimingStage = key == "SCREENSHOT" && value is Number
+                if (!isNumericTimingStage && normalizeKey(key) in SENSITIVE_KEYS) {
                     out.put(key, "[REDACTED_KEY]")
                     redactedCount++
                     continue
                 }
-                val value = input.opt(key)
                 out.put(key, walkValue(value, depth + 1))
             }
             return out

@@ -1270,21 +1270,41 @@ class LedgerWebBridge(private val activity: MainActivity) {
     @JavascriptInterface
     fun setNotificationAuto(enabled: Boolean) = onMain {
         if (enabled && !app.channels.notificationListenerPermitted()) {
-            MintDialog.confirm(
-                activity,
-                "开启支付通知自动记账？",
-                "仅解析微信支付、支付宝、云闪付及主流银行 App 的支付通知以提取金额与商户，不读取普通聊天内容，数据完全留在本机，无需无障碍且待机零耗电。\n\n请在接下来的系统设置中允许「拾账 · 支付通知记账」的通知使用权。",
-                "去授权",
-            ) {
+            val sheet = MintDialog(activity, "开启支付通知自动记账？", "无需无障碍，待机零耗电")
+            sheet.content.addView(
+                sheet.text(
+                    "仅解析微信支付、支付宝、云闪付及主流银行 App 的支付通知以提取金额与商户，不读取普通聊天内容，数据完全留在本机。\n\n" +
+                        "请在系统设置中允许「拾账 · 支付通知记账」的通知使用权。\n" +
+                        "若开关显示为灰色受限（Android 13–16 侧载常见），请先点击下方「应用信息（允许受限设置）」，在右上角菜单开启「允许受限设置」后再返回打开。",
+                    14,
+                    MintDialog.MUTED,
+                )
+            )
+            sheet.action("前往开启通知使用权", true) {
+                sheet.dismiss()
                 app.channels.setNotificationAutoEnabled(true)
                 app.changed()
                 activity.openNotificationAccessSettings()
             }
+            sheet.action("应用信息（允许受限设置）") {
+                sheet.dismiss()
+                app.channels.setNotificationAutoEnabled(true)
+                app.changed()
+                activity.openAppDetailsSettings()
+            }
+            sheet.action("取消") { sheet.dismiss() }
+            sheet.show()
         } else {
             app.channels.setNotificationAutoEnabled(enabled)
+            if (enabled) {
+                net.ankio.ledger.capture.PaymentNotificationListenerService.requestRebindIfPermitted(app)
+                net.ankio.ledger.capture.ScreenshotContentObserver.sync(app)
+                activity.message("已开启支付通知自动记账")
+            } else {
+                net.ankio.ledger.capture.ScreenshotContentObserver.sync(app)
+                activity.message("已关闭支付通知自动记账")
+            }
             app.changed()
-            if (enabled) activity.message("已开启支付通知自动记账")
-            else activity.message("已关闭支付通知自动记账")
         }
     }
 
@@ -1292,12 +1312,18 @@ class LedgerWebBridge(private val activity: MainActivity) {
     fun openNotificationAccessSettings() = onMain { activity.openNotificationAccessSettings() }
 
     @JavascriptInterface
+    fun rebindNotificationAuto() = onMain { activity.rebindNotificationAuto() }
+
+    @JavascriptInterface
+    fun openAppDetailsSettings() = onMain { activity.openAppDetailsSettings() }
+
+    @JavascriptInterface
     fun setScreenshotWatch(enabled: Boolean) = onMain {
         if (enabled && !app.channels.mediaImagesPermitted()) {
             MintDialog.confirm(
                 activity,
                 "开启截屏自动记账？",
-                "无需无障碍权限，不挂常驻后台服务。支付后使用系统三指下滑或按键截屏，拾账将由系统按需唤醒，在本地识别单笔支付账单并保留凭证与商户图标；普通聊天/网页截屏与密码页会静默跳过，不上传任何图片。",
+                "无需无障碍权限，不挂常驻后台服务。支付后使用系统三指下滑或按键截屏，拾账将由系统按需唤醒，在本地识别单笔支付账单并保留凭证与商户图标；普通聊天/网页截屏与密码页会静默跳过，不上传任何图片。\n\nAndroid 14+ 系统请在权限弹窗中选择「全部允许」，以便感知新生成的截屏。",
                 "授予图片权限",
             ) {
                 app.channels.setScreenshotWatchEnabled(true)
@@ -1307,10 +1333,15 @@ class LedgerWebBridge(private val activity: MainActivity) {
         } else {
             app.channels.setScreenshotWatchEnabled(enabled)
             if (enabled) {
-                net.ankio.ledger.capture.ScreenshotCaptureScheduler.sync(app)
-                activity.message("已开启截屏自动记账：支付后系统截屏即可自动识图")
+                val ready = net.ankio.ledger.capture.ScreenshotCaptureScheduler.sync(app, resetBaseline = true)
+                if (ready) {
+                    activity.message("已开启截屏自动记账：支付后系统截屏即可自动识图")
+                } else {
+                    activity.message("截屏触发器暂未注册成功，请稍后点状态重试")
+                }
             } else {
                 net.ankio.ledger.capture.ScreenshotCaptureScheduler.cancel(app)
+                net.ankio.ledger.capture.ScreenshotContentObserver.unregister(app)
                 activity.message("已关闭截屏自动记账")
             }
             app.changed()

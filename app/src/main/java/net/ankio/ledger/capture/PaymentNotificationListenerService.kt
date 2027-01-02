@@ -1,6 +1,8 @@
 package net.ankio.ledger.capture
 
 import android.app.Notification
+import android.content.ComponentName
+import android.content.Context
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import kotlinx.coroutines.launch
@@ -24,18 +26,21 @@ class PaymentNotificationListenerService : NotificationListenerService() {
         super.onListenerConnected()
         current = this
         ledger.executionLog.recordRing("notification_auto", "service", "connected")
+        ScreenshotContentObserver.sync(applicationContext)
         ledger.changed()
     }
 
     override fun onListenerDisconnected() {
         if (current === this) current = null
         ledger.executionLog.recordRing("notification_auto", "service", "disconnected")
+        ScreenshotContentObserver.sync(applicationContext)
         ledger.changed()
         super.onListenerDisconnected()
     }
 
     override fun onDestroy() {
         if (current === this) current = null
+        ScreenshotContentObserver.sync(applicationContext)
         super.onDestroy()
     }
 
@@ -152,6 +157,27 @@ class PaymentNotificationListenerService : NotificationListenerService() {
         @Volatile private var lastPackage = ""
         @Volatile private var lastOutcome = ""
         @Volatile private var lastAt = 0L
+
+        fun requestRebindIfPermitted(context: Context): Boolean {
+            val app = context.applicationContext as? net.ankio.ledger.LedgerApp ?: return false
+            if (!app.channels.notificationAutoEnabled() || !app.channels.notificationListenerPermitted() || current != null) {
+                return false
+            }
+            val component = ComponentName(app, PaymentNotificationListenerService::class.java)
+            return runCatching {
+                NotificationListenerService.requestRebind(component)
+                app.executionLog.recordRing("notification_auto", "service", "rebind_requested")
+                true
+            }.getOrElse { error ->
+                app.executionLog.recordRing(
+                    "notification_auto",
+                    "service",
+                    "rebind_failed",
+                    JSONObject().put("errorType", error.javaClass.simpleName),
+                )
+                false
+            }
+        }
 
         fun diagnostics(app: net.ankio.ledger.LedgerApp): JSONObject = JSONObject()
             .put("enabled", app.channels.notificationAutoEnabled())

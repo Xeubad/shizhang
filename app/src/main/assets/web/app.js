@@ -16,7 +16,7 @@ function clickOrigin(){return Date.now()-lastControlAt<1200?controlBounds(lastCo
 function nativeOrigin(control){const r=controlBounds(control);if(!r)return '{}';const left=Math.max(0,r.left),top=Math.max(0,r.top),width=Math.max(0,Math.min(innerWidth,r.left+r.width)-left),height=Math.max(0,Math.min(innerHeight,r.top+r.height)-top);return JSON.stringify({left,top,width,height,radius:Math.min(r.radius,width/2,height/2),viewportWidth:innerWidth})}
 document.addEventListener('click',e=>{const control=e.target.closest('button,[role="button"]');if(control){lastControl=control;lastControlAt=Date.now()}},true);
 let automatic={enabled:false,applications:[]},screenshotStorage={},captureHealth={enabled:false,ready:false},visionAi={},visionFormLoaded=false,merchantProfiles=[],merchantRev='',cloudBackup={};
-let records=[],channels={},accounts=[],bankOptions=[],customCategories={expense:[],income:[]},categoryTree={expense:[],income:[]},categoryDisabled={expense:new Set(),income:new Set()},categoryNames={expense:{},income:{}},categoryIcons={expense:{},income:{}},categoryIconChoices=[],categoryMigrationNotified=false,automationRunning=false,notificationAuto={enabled:false,permitted:false,connected:false},screenshotWatch={enabled:false,permitted:false,scheduled:false},voiceAssistant={isDefaultAssistant:false,connected:false},quickTileSupported=false,filter='expense',page='ledger',month=localMonth(Date.now()),draft=null,working=false,importAi=false,importError='',previewUrl='',timer;
+let records=[],channels={},accounts=[],bankOptions=[],customCategories={expense:[],income:[]},categoryTree={expense:[],income:[]},categoryDisabled={expense:new Set(),income:new Set()},categoryNames={expense:{},income:{}},categoryIcons={expense:{},income:{}},categoryIconChoices=[],categoryMigrationNotified=false,automationRunning=false,notificationAuto={enabled:false,permitted:false,connected:false},screenshotWatch={enabled:false,permitted:false,partialOnly:false,observerAttached:false,scheduled:false},voiceAssistant={isDefaultAssistant:false,connected:false},quickTileSupported=false,filter='expense',page='ledger',month=localMonth(Date.now()),draft=null,working=false,importAi=false,importError='',previewUrl='',timer;
 const captureName=r=>r.origin==='screenshot_watch'?'自动 · 截屏':r.origin==='assistant:screen'?'助手识屏':r.origin==='tile:screen'?'磁贴识图':r.captureMode==='page'||['page_auto','wechat_auto','payment_auto'].some(origin=>String(r.origin||'').startsWith(origin))||/^(page_auto|wechat_auto|payment_auto)/.test(String(r.diagnostic?.trigger||''))?'自动记账':sourceNames[r.source];
 const sourceNames={OCR:'摇一摇',IMAGE:'图片导入',SMS:'自动 · 短信',NOTIFICATION:'自动 · 通知',MANUAL:'手动'};
 // 分类树由 Native 下发；这里只保留图标别名，用于旧账单和自定义分类推断图标。
@@ -255,7 +255,7 @@ function drawSettings(){
   notifToggle.classList.toggle('off',!n.enabled);
   if(n.enabled){
    if(!n.permitted){
-    notifStatus.textContent='等待通知使用权授权，点此前往系统设置开启';
+    notifStatus.textContent='等待通知使用权（若开关置灰，请先在应用信息中允许受限设置）· 点此去授权';
     notifStatus.style.cursor='pointer';
     notifStatus.onclick=()=>native?.openNotificationAccessSettings?.();
    }else if(n.connected){
@@ -263,9 +263,9 @@ function drawSettings(){
     notifStatus.style.cursor='';
     notifStatus.onclick=null;
    }else{
-    notifStatus.textContent='已授权 · 等待系统连接通知服务（可重启开关）';
+    notifStatus.textContent='已授权 · 等待系统连接（点此立即重连）';
     notifStatus.style.cursor='pointer';
-    notifStatus.onclick=()=>native?.openNotificationAccessSettings?.();
+    notifStatus.onclick=()=>{native?.rebindNotificationAuto?.();refreshSoon()};
    }
   }else{
    notifStatus.textContent='未开启 · 无需无障碍，收到支付通知自动入账';
@@ -275,22 +275,30 @@ function drawSettings(){
  }
  const shotToggle=$('screenshot-watch-toggle'),shotStatus=$('screenshot-watch-status');
  if(shotToggle&&shotStatus){
-  const s=screenshotWatch||{enabled:false,permitted:false,scheduled:false};
+  const s=screenshotWatch||{enabled:false,permitted:false,partialOnly:false,observerAttached:false,scheduled:false};
   shotToggle.setAttribute('aria-checked',String(!!s.enabled));
   shotToggle.classList.toggle('off',!s.enabled);
   if(s.enabled){
-   if(!s.permitted){
-    shotStatus.textContent='等待图片读取权限，点此授权';
+   if(!s.permitted&&s.partialOnly){
+    shotStatus.textContent='仅授予部分照片权限，点此去应用信息改为「全部允许」';
+    shotStatus.style.cursor='pointer';
+    shotStatus.onclick=()=>native?.openAppDetailsSettings?.();
+   }else if(!s.permitted){
+    shotStatus.textContent='等待照片全部读取权限，点此授权';
     shotStatus.style.cursor='pointer';
     shotStatus.onclick=()=>native?.requestMediaImagesPermission?.();
+   }else if(s.observerAttached){
+    shotStatus.textContent='已就绪 · 实时感知系统截屏并本地识图，留存凭证与商户图标';
+    shotStatus.style.cursor='';
+    shotStatus.onclick=null;
    }else if(s.scheduled){
     shotStatus.textContent='已就绪 · 系统截屏后按需唤醒本地识图，待机 0 耗电';
     shotStatus.style.cursor='';
     shotStatus.onclick=null;
    }else{
-    shotStatus.textContent='已开启 · 正在注册系统截屏触发器';
-    shotStatus.style.cursor='';
-    shotStatus.onclick=null;
+    shotStatus.textContent='已授权 · 触发器待重注册（点此重试）';
+    shotStatus.style.cursor='pointer';
+    shotStatus.onclick=()=>{native?.setScreenshotWatch?.(true);refreshSoon()};
    }
   }else{
    shotStatus.textContent='未开启 · 无需无障碍与前台保活，非账单截屏静默跳过';
@@ -962,7 +970,7 @@ function refresh(){
    if(previousRevision&&previousRevision!==dataRevision)reconcileTail(records.length);
   }
   clearPending();
-  recognitionTasks=result.recognitionTasks||[];channels=result.channels;accounts=result.accounts||[];bankOptions=result.bankOptions||[];customCategories=result.customCategories||{expense:[],income:[]};categoryTree=result.categoryTree||{expense:[],income:[]};categoryDisabled={expense:new Set((result.categoryDisabled||{}).expense||[]),income:new Set((result.categoryDisabled||{}).income||[])};categoryNames=result.categoryNames||{expense:{},income:{}};if(result.categoryMigration&&!categoryMigrationNotified){categoryMigrationNotified=true;notify(`分类已升级，共调整 ${result.categoryMigration.changed} 笔账单`)};automationRunning=!!result.automationRunning;automatic=result.automatic||{enabled:false,applications:[]};notificationAuto=result.notificationAuto||{enabled:false,permitted:false,connected:false};screenshotWatch=result.screenshotWatch||{enabled:false,permitted:false,scheduled:false};voiceAssistant=result.voiceAssistant||{isDefaultAssistant:false,connected:false};quickTileSupported=!!result.quickTileSupported;visionAi=result.visionAi||{};cloudBackup=result.cloudBackup||{};merchantProfiles=result.merchantProfiles||[];merchantRev=String(result.merchantRev||'');screenshotStorage=result.screenshotStorage||{};captureHealth=result.captureHealth||{enabled:false,ready:false};
+  recognitionTasks=result.recognitionTasks||[];channels=result.channels;accounts=result.accounts||[];bankOptions=result.bankOptions||[];customCategories=result.customCategories||{expense:[],income:[]};categoryTree=result.categoryTree||{expense:[],income:[]};categoryDisabled={expense:new Set((result.categoryDisabled||{}).expense||[]),income:new Set((result.categoryDisabled||{}).income||[])};categoryNames=result.categoryNames||{expense:{},income:{}};if(result.categoryMigration&&!categoryMigrationNotified){categoryMigrationNotified=true;notify(`分类已升级，共调整 ${result.categoryMigration.changed} 笔账单`)};automationRunning=!!result.automationRunning;automatic=result.automatic||{enabled:false,applications:[]};notificationAuto=result.notificationAuto||{enabled:false,permitted:false,connected:false};screenshotWatch=result.screenshotWatch||{enabled:false,permitted:false,partialOnly:false,observerAttached:false,scheduled:false};voiceAssistant=result.voiceAssistant||{isDefaultAssistant:false,connected:false};quickTileSupported=!!result.quickTileSupported;visionAi=result.visionAi||{};cloudBackup=result.cloudBackup||{};merchantProfiles=result.merchantProfiles||[];merchantRev=String(result.merchantRev||'');screenshotStorage=result.screenshotStorage||{};captureHealth=result.captureHealth||{enabled:false,ready:false};
   categoryIcons=result.categoryIcons||{expense:{},income:{}};categoryIconChoices=result.categoryIconChoices||[];
   MonthlyBudget.update(result.monthlyBudgetCents);
   if(typeof LedgerFeatures!=='undefined')LedgerFeatures.sync(result);

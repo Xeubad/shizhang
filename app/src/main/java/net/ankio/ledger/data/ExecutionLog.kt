@@ -57,14 +57,14 @@ class ExecutionLog(context:Context,name:String="execution-log.db",private val no
     }
     @Synchronized fun event(channel:String,stage:String,outcome:String,details:JSONObject=JSONObject()) {
         if(!active())return
-        require(channel in ALLOWED_CHANNELS)
-        insertRow("events", MAX_EVENTS, channel, stage, outcome, details)
+        val safeChannel = if (channel in ALLOWED_CHANNELS) channel else "system"
+        insertRow("events", MAX_EVENTS, safeChannel, stage, outcome, details)
     }
     /** 常驻轻缓冲：即使未开启 15 分钟调试也落盘关键故障与状态切换；若调试已开启，同步写入调试时间线。 */
     @Synchronized fun recordRing(channel:String,stage:String,outcome:String,details:JSONObject=JSONObject()) {
-        require(channel in ALLOWED_CHANNELS)
-        insertRow("ring_events", MAX_RING_EVENTS, channel, stage, outcome, details)
-        if (active()) insertRow("events", MAX_EVENTS, channel, stage, outcome, details)
+        val safeChannel = if (channel in ALLOWED_CHANNELS) channel else "system"
+        insertRow("ring_events", MAX_RING_EVENTS, safeChannel, stage, outcome, details)
+        if (active()) insertRow("events", MAX_EVENTS, safeChannel, stage, outcome, details)
     }
     private fun insertRow(table:String,limit:Int,channel:String,stage:String,outcome:String,details:JSONObject) {
         runCatching {
@@ -96,6 +96,6 @@ class ExecutionLog(context:Context,name:String="execution-log.db",private val no
         const val MAX_EVENTS=300
         const val MAX_RING_EVENTS=120
         const val RETENTION_MS=86_400_000L
-        val ALLOWED_CHANNELS=setOf("system","ocr","image","model","payment_auto","assistant","crash")
+        val ALLOWED_CHANNELS=setOf("system","ocr","image","model","payment_auto","assistant","crash","notification_auto","screenshot_watch","voice_assistant","tile")
     }
 }
